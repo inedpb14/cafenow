@@ -194,6 +194,24 @@ final class BookingWizardFlowTest extends TestCase
         $this->assertSame($amount, (int) round((float) Payment::firstOrFail()->amount));
     }
 
+    public function test_table_without_booking_rule_cannot_be_booked(): void
+    {
+        $this->rule->delete();
+        $this->actingAs($this->customer);
+
+        $response = $this->post("/cafes/{$this->cafe->id}/book", [
+            'table_id' => $this->table->id,
+            'booking_date' => today()->addWeek()->format('Y-m-d'),
+            'start_time' => '10:00',
+            'duration_minutes' => 120,
+            'guest_count' => 2,
+        ]);
+
+        $response->assertRedirect();
+        $response->assertSessionHas('error', 'Meja belum memiliki aturan booking');
+        $this->assertDatabaseCount('bookings', 0);
+    }
+
     public function test_payment_amount_is_rounded_to_whole_rupiah(): void
     {
         $this->actingAs($this->customer);

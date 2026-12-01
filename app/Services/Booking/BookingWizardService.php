@@ -6,6 +6,7 @@ namespace App\Services\Booking;
 
 use App\Enums\PayableType;
 use App\Exceptions\PaymentWindowExpiringException;
+use App\Exceptions\SlotNotAvailableException;
 use App\Models\Booking;
 use App\Models\Cafe;
 use App\Models\MenuItem;
@@ -42,6 +43,10 @@ readonly class BookingWizardService
 
         if ($table->cafe_id !== $cafe->id) {
             abort(403);
+        }
+
+        if ($table->bookingRule === null) {
+            throw new SlotNotAvailableException('Meja belum memiliki aturan booking');
         }
 
         $booking = $this->bookingService->create([
