@@ -84,6 +84,39 @@ final class PaymentResumeTest extends TestCase
         $this->assertDatabaseHas('payments', ['id' => $payment->id, 'status' => 'pending']);
     }
 
+    public function test_resume_free_booking_confirms_without_payment(): void
+    {
+        $this->booking->update([
+            'table_price' => 0,
+            'total_price' => 0,
+            'lock_expires_at' => now()->addMinutes(10),
+        ]);
+
+        Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $this->booking->id,
+            'amount' => 0,
+            'status' => 'pending',
+            'midtrans_order_id' => 'ORDER-FREE',
+        ]);
+
+        $this->mock(PaymentGateway::class, function (MockInterface $mock): void {
+            $mock->shouldNotReceive('createTransaction');
+        });
+
+        $this->actingAs($this->customer);
+
+        $response = $this->post(route('payments.resume', $this->booking));
+
+        $response->assertRedirect(route('customer.bookings.detail', $this->booking->id));
+        $this->assertDatabaseCount('payments', 0);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $this->booking->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+        ]);
+    }
+
     public function test_inertia_resume_hands_external_snap_url_to_client(): void
     {
         $payment = Payment::create([

@@ -217,6 +217,10 @@ class PaymentController extends Controller
         }
 
         if ($url === null) {
+            if ($booking->refresh()->payment_status === 'paid') {
+                return redirect()->route('customer.bookings.detail', $booking);
+            }
+
             return redirect()->route('customer.bookings.detail', $booking)
                 ->with('error', 'Gagal membuat pembayaran. Silakan coba lagi.');
         }
