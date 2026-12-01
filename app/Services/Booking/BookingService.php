@@ -35,7 +35,7 @@ readonly class BookingService
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      */
     public function create(array $data, int $customerId): Booking
     {
@@ -104,6 +104,10 @@ readonly class BookingService
 
     public function confirmPayment(Booking $booking): void
     {
+        if ($booking->status === 'confirmed' && $booking->payment_status === 'paid') {
+            return;
+        }
+
         $booking->update([
             'status' => 'confirmed',
             'payment_status' => 'paid',
@@ -146,7 +150,7 @@ readonly class BookingService
     }
 
     /**
-     * @param array<string, mixed> $newSchedule
+     * @param  array<string, mixed>  $newSchedule
      */
     public function reschedule(Booking $booking, array $newSchedule): Booking
     {
@@ -191,7 +195,7 @@ readonly class BookingService
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      */
     private function calculatePrice(Table $table, array $data, int $duration): float
     {
@@ -202,8 +206,8 @@ readonly class BookingService
         }
 
         return match ($rule->rule_type) {
-            'fixed' => (float) $rule->price,
-            'custom' => ($this->calculateSurgePrice)($rule, $data['booking_date'], $data['start_time'], $duration),
+            'fixed' => round((float) $rule->price),
+            'custom' => round(($this->calculateSurgePrice)($rule, $data['booking_date'], $data['start_time'], $duration)),
             default => 0,
         };
     }

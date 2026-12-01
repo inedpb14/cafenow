@@ -14,7 +14,7 @@ use App\Models\Payment;
 use App\Models\Table;
 use App\Models\User;
 use App\Services\Payment\CommissionService;
-use App\Services\Payment\MidtransService;
+use App\Services\Payment\PaymentGateway;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -24,14 +24,14 @@ readonly class BookingWizardService
     public function __construct(
         private BookingService $bookingService,
         private CommissionService $commissionService,
-        private MidtransService $midtransService,
+        private PaymentGateway $paymentGateway,
     ) {}
 
     /**
      * Place a full reservation in one go: booking + pre-order + payment
      * initiation. Returns ['booking', 'order', 'payment_url'].
      *
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      * @return array{booking: Booking, order: MenuOrder|null, payment_url: string|null}
      */
     public function place(User $customer, Cafe $cafe, array $data): array
@@ -67,7 +67,7 @@ readonly class BookingWizardService
     }
 
     /**
-     * @param array<string, mixed> $items
+     * @param  array<string, mixed>  $items
      */
     private function createPreOrder(User $customer, Booking $booking, array $items, ?string $notes): MenuOrder
     {
@@ -87,13 +87,14 @@ readonly class BookingWizardService
                 abort(422, "Menu item ID {$item['menu_item_id']} tidak ditemukan di cafe ini");
             }
 
-            $subtotal = $menuItem->price * $item['quantity'];
+            $unitPrice = (int) round((float) $menuItem->price);
+            $subtotal = $unitPrice * $item['quantity'];
             $totalPrice += $subtotal;
 
             $orderItems[] = [
                 'menu_item_id' => $menuItem->id,
                 'quantity' => $item['quantity'],
-                'unit_price' => $menuItem->price,
+                'unit_price' => $unitPrice,
                 'subtotal' => $subtotal,
             ];
         }
@@ -135,6 +136,14 @@ readonly class BookingWizardService
      */
     public function resumePayment(User $customer, Booking $booking): ?string
     {
+        if (! in_array($booking->status, ['pending', 'confirmed'], true)) {
+            return null;
+        }
+
+        if ($booking->lock_expires_at !== null && $booking->lock_expires_at->isPast()) {
+            return null;
+        }
+
         $payment = Payment::where('payable_type', PayableType::Booking->value)
             ->where('payable_id', $booking->id)
             ->where('status', 'pending')
@@ -155,19 +164,20 @@ readonly class BookingWizardService
     private function initiatePayment(User $customer, Booking $booking): ?string
     {
         $orderId = strtoupper(Str::random(12));
+        $amount = (int) round((float) $booking->total_price);
 
         $payment = Payment::create([
             'payable_type' => PayableType::Booking,
             'payable_id' => $booking->id,
-            'amount' => $booking->total_price,
+            'amount' => $amount,
             'status' => 'pending',
             'midtrans_order_id' => $orderId,
         ]);
 
         try {
-            $response = $this->midtransService->createTransaction([
+            $response = $this->paymentGateway->createTransaction([
                 'order_id' => $orderId,
-                'amount' => $booking->total_price,
+                'amount' => $amount,
                 'customer' => [
                     'first_name' => $customer->name,
                     'email' => $customer->email,
@@ -175,7 +185,6 @@ readonly class BookingWizardService
             ]);
 
             $payment->update([
-                'gateway_reference' => $response['transaction_id'] ?? null,
                 'snap_token' => $response['token'] ?? null,
                 'snap_redirect_url' => $response['redirect_url'] ?? null,
             ]);

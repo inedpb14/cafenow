@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Payment;
 
+use App\Events\BookingConfirmed;
 use App\Models\Booking;
 use App\Models\Payment;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 final class PaymentWebhookTest extends TestCase
@@ -16,12 +19,15 @@ final class PaymentWebhookTest extends TestCase
 
     private const SERVER_KEY = 'SB-Mid-server-testkey';
 
+    private const SIGNATURE_SECRET_KEY = 'SB-Mid-signature-testkey';
+
     protected function setUp(): void
     {
         parent::setUp();
 
         config([
             'services.midtrans.server_key' => self::SERVER_KEY,
+            'services.midtrans.signature_secret_key' => self::SIGNATURE_SECRET_KEY,
             'services.midtrans.merchant_id' => 'M-test',
             'services.midtrans.client_key' => 'SB-Mid-client-test',
         ]);
@@ -29,10 +35,13 @@ final class PaymentWebhookTest extends TestCase
 
     private function makeSignature(string $orderId, string $statusCode, string $grossAmount): string
     {
-        return hash('sha512', $orderId.$statusCode.$grossAmount.self::SERVER_KEY);
+        return hash('sha512', $orderId.$statusCode.$grossAmount.self::SIGNATURE_SECRET_KEY);
     }
 
-    private function pendingPayment(): array
+    /**
+     * @return array{0: User, 1: Booking, 2: Payment}
+     */
+    private function pendingPayment(string $orderId = 'ORDER-WEBHOOK-1'): array
     {
         $customer = User::factory()->create(['role' => 'customer']);
         $booking = Booking::factory()->create([
@@ -46,7 +55,7 @@ final class PaymentWebhookTest extends TestCase
             'payable_id' => $booking->id,
             'amount' => $booking->total_price,
             'status' => 'pending',
-            'midtrans_order_id' => 'ORDER-WEBHOOK-1',
+            'midtrans_order_id' => $orderId,
         ]);
 
         return [$customer, $booking, $payment];
@@ -82,7 +91,7 @@ final class PaymentWebhookTest extends TestCase
 
     public function test_invalid_signature_rejected(): void
     {
-        [$customer, $booking] = $this->pendingPayment();
+        [, $booking] = $this->pendingPayment();
 
         $response = $this->postJson('/api/payments/webhook', [
             'order_id' => 'ORDER-WEBHOOK-1',
@@ -95,6 +104,42 @@ final class PaymentWebhookTest extends TestCase
         $response->assertStatus(401)->assertJsonPath('error.code', 'INVALID_SIGNATURE');
         $this->assertDatabaseHas('payments', ['payable_id' => $booking->id, 'status' => 'pending']);
         $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'pending']);
+    }
+
+    public function test_capture_challenge_keeps_payment_and_booking_pending(): void
+    {
+        [, $booking, $payment] = $this->pendingPayment();
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-1',
+            'status_code' => '201',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'capture',
+            'fraud_status' => 'challenge',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-1', '201', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        $this->assertSame('pending', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'pending', 'payment_status' => 'unpaid']);
+    }
+
+    public function test_capture_accept_marks_payment_success(): void
+    {
+        [, $booking, $payment] = $this->pendingPayment();
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-1',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'capture',
+            'fraud_status' => 'accept',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-1', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        $this->assertSame('success', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'confirmed', 'payment_status' => 'paid']);
     }
 
     public function test_expire_marks_payment_failed(): void
@@ -117,7 +162,7 @@ final class PaymentWebhookTest extends TestCase
         $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'pending']);
     }
 
-    public function test_refund_marks_payment_refunded(): void
+    public function test_refund_marks_payment_refunded_without_changing_booking(): void
     {
         $customer = User::factory()->create(['role' => 'customer']);
         $booking = Booking::factory()->create([
@@ -146,6 +191,304 @@ final class PaymentWebhookTest extends TestCase
         $this->assertDatabaseHas('payments', [
             'id' => $payment->id,
             'status' => 'refunded',
+        ]);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+        ]);
+    }
+
+    public function test_amount_mismatch_is_logged_and_changes_nothing(): void
+    {
+        [, $booking, $payment] = $this->pendingPayment();
+
+        Log::spy();
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-1',
+            'status_code' => '200',
+            'gross_amount' => '50001.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-1', '200', '50001.00'),
+        ]);
+
+        $response->assertOk();
+        Log::shouldHaveReceived('critical')->atLeast()->once();
+        $this->assertSame('pending', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'pending', 'payment_status' => 'unpaid']);
+    }
+
+    public function test_amount_normalization_accepts_integer_string(): void
+    {
+        [, $booking, $payment] = $this->pendingPayment();
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-1',
+            'status_code' => '200',
+            'gross_amount' => '50000',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-1', '200', '50000'),
+        ]);
+
+        $response->assertOk();
+        $this->assertSame('success', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'confirmed', 'payment_status' => 'paid']);
+    }
+
+    public function test_expire_after_success_is_ignored(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'total_price' => 50000,
+        ]);
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'success',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-3',
+        ]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-3',
+            'status_code' => '202',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'expire',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-3', '202', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        $this->assertSame('success', $payment->fresh()->status);
+    }
+
+    public function test_late_settlement_does_not_confirm_cancelled_booking_and_creates_refund_request(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'cancelled',
+            'payment_status' => 'unpaid',
+            'total_price' => 50000,
+        ]);
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'pending',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-4',
+        ]);
+
+        Event::fake([BookingConfirmed::class]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-4',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-4', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        Event::assertNotDispatched(BookingConfirmed::class);
+        $this->assertSame('success', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'cancelled',
+            'payment_status' => 'unpaid',
+        ]);
+        $this->assertDatabaseHas('refund_requests', [
+            'booking_id' => $booking->id,
+            'status' => 'pending',
+            'initiated_by' => 'system',
+        ]);
+    }
+
+    public function test_recovery_confirms_pending_booking_when_payment_is_already_success(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'pending',
+            'payment_status' => 'unpaid',
+            'total_price' => 50000,
+        ]);
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'success',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-5',
+        ]);
+
+        Event::fake([BookingConfirmed::class]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-5',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-5', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        Event::assertDispatchedTimes(BookingConfirmed::class, 1);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+        ]);
+        $this->assertSame('success', $payment->fresh()->status);
+    }
+
+    public function test_recovery_of_success_payment_does_not_confirm_cancelled_booking(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'cancelled',
+            'payment_status' => 'unpaid',
+            'total_price' => 50000,
+        ]);
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'success',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-6',
+        ]);
+
+        Event::fake([BookingConfirmed::class]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-6',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-6', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        Event::assertNotDispatched(BookingConfirmed::class);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'cancelled',
+            'payment_status' => 'unpaid',
+        ]);
+        $this->assertDatabaseHas('refund_requests', [
+            'booking_id' => $booking->id,
+            'status' => 'pending',
+            'initiated_by' => 'system',
+        ]);
+    }
+
+    public function test_duplicate_settlement_dispatches_confirmation_only_once(): void
+    {
+        [, $booking, $payment] = $this->pendingPayment('ORDER-WEBHOOK-7');
+
+        Event::fake([BookingConfirmed::class]);
+
+        $payload = [
+            'order_id' => 'ORDER-WEBHOOK-7',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-7', '200', '50000.00'),
+        ];
+
+        $this->postJson('/api/payments/webhook', $payload)->assertOk();
+        $this->postJson('/api/payments/webhook', $payload)->assertOk();
+
+        Event::assertDispatchedTimes(BookingConfirmed::class, 1);
+        $this->assertSame('success', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+        ]);
+    }
+
+    public function test_dummy_webhook_returns_not_found(): void
+    {
+        config(['services.midtrans.server_key' => '']);
+
+        [, $booking, $payment] = $this->pendingPayment('ORDER-WEBHOOK-8');
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-8',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => hash('sha512', 'ORDER-WEBHOOK-8'.'200'.'50000.00'),
+        ]);
+
+        $response->assertNotFound();
+        $this->assertSame('pending', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'pending']);
+    }
+
+    public function test_unknown_order_returns_ok_without_changes(): void
+    {
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-UNKNOWN',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-UNKNOWN', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_metadata_is_stored_from_notification(): void
+    {
+        [, , $payment] = $this->pendingPayment('ORDER-WEBHOOK-9');
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-9',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'transaction_id' => 'midtrans-tx-metadata',
+            'payment_type' => 'bank_transfer',
+            'va_numbers' => [
+                ['bank' => 'bca', 'va_number' => '123456'],
+            ],
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-9', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        $this->assertDatabaseHas('payments', [
+            'id' => $payment->id,
+            'midtrans_transaction_id' => 'midtrans-tx-metadata',
+            'gateway_reference' => 'midtrans-tx-metadata',
+            'payment_method' => 'bank_transfer',
+            'payment_channel' => 'bca',
+        ]);
+    }
+
+    public function test_settlement_creates_single_booking_confirmed_notification(): void
+    {
+        [, $booking] = $this->pendingPayment('ORDER-WEBHOOK-10');
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-10',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-10', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        $this->assertDatabaseCount('notifications', 1);
+        $this->assertDatabaseHas('notifications', [
+            'related_entity_type' => 'booking',
+            'related_entity_id' => $booking->id,
+            'notification_type' => 'booking_confirmed',
         ]);
     }
 }

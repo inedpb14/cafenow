@@ -4,26 +4,31 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Payment;
 
+use App\Enums\InitiatedBy;
+use App\Enums\RefundRequestStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PaymentResource;
 use App\Models\Booking;
 use App\Models\MenuOrder;
 use App\Models\Payment;
+use App\Models\RefundRequest;
 use App\Services\Booking\BookingService;
 use App\Services\Booking\BookingWizardService;
-use App\Services\Payment\MidtransService;
+use App\Services\Payment\PaymentGateway;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 class PaymentController extends Controller
 {
     public function __construct(
-        private readonly MidtransService $midtransService,
+        private readonly PaymentGateway $paymentGateway,
         private readonly BookingService $bookingService,
         private readonly BookingWizardService $bookingWizardService,
     ) {}
@@ -45,7 +50,14 @@ class PaymentController extends Controller
 
     public function webhook(Request $request): JsonResponse
     {
-        return $this->handleNotification($request->all());
+        if ($this->paymentGateway->isDummyMode()) {
+            abort(404);
+        }
+
+        /** @var array<string, mixed> $payload */
+        $payload = $request->all();
+
+        return $this->handleNotification($payload);
     }
 
     /**
@@ -53,7 +65,7 @@ class PaymentController extends Controller
      */
     public function simulatePage(Request $request, string $orderId): Response|RedirectResponse
     {
-        if (! $this->midtransService->isDummyMode()) {
+        if (! $this->paymentGateway->isDummyMode()) {
             abort(404);
         }
 
@@ -62,12 +74,11 @@ class PaymentController extends Controller
         $this->authorizePayable($request, $payment);
 
         if ($payment->status === 'success') {
-            return redirect()->route('customer.bookings.detail', $payment->payable_id);
+            return $this->redirectToPayable($payment);
         }
 
         if (! $this->isPayableOpen($payment)) {
-            return redirect()->route('customer.bookings.detail', $payment->payable_id)
-                ->with('error', 'Pembayaran tidak dapat dilanjutkan karena reservasi sudah tidak aktif atau waktu habis.');
+            return $this->redirectToPayable($payment, 'Pembayaran tidak dapat dilanjutkan karena reservasi sudah tidak aktif atau waktu habis.');
         }
 
         $payable = $payment->payable;
@@ -89,6 +100,10 @@ class PaymentController extends Controller
      */
     public function simulatePay(Request $request, string $orderId): RedirectResponse
     {
+        if (! $this->paymentGateway->isDummyMode()) {
+            abort(404);
+        }
+
         $method = $request->string('method')->toString();
 
         $channels = match ($method) {
@@ -112,18 +127,14 @@ class PaymentController extends Controller
         $this->authorizePayable($request, $payment);
 
         if ($payment->status === 'success') {
-            return redirect()->route('customer.bookings.detail', $payment->payable_id);
+            return $this->redirectToPayable($payment);
         }
 
         if (! $this->isPayableOpen($payment)) {
-            return redirect()->route('customer.bookings.detail', $payment->payable_id)
-                ->with('error', 'Pembayaran tidak dapat dilanjutkan karena reservasi sudah tidak aktif atau waktu habis.');
+            return $this->redirectToPayable($payment, 'Pembayaran tidak dapat dilanjutkan karena reservasi sudah tidak aktif atau waktu habis.');
         }
 
-        $payment->update([
-            'payment_method' => $method,
-            'payment_channel' => $request->filled('channel') ? $request->string('channel')->toString() : null,
-        ]);
+        $channel = $request->filled('channel') ? $request->string('channel')->toString() : null;
 
         $payload = [
             'order_id' => $payment->midtrans_order_id,
@@ -132,28 +143,52 @@ class PaymentController extends Controller
             'transaction_status' => 'settlement',
             'transaction_id' => 'dummy-tx-'.$payment->midtrans_order_id,
             'payment_type' => $method,
-            'merchant_id' => $this->midtransService->isDummyMode() ? 'dummy-merchant' : '',
+            'merchant_id' => 'dummy-merchant',
         ];
 
-        if (! $this->midtransService->isDummyMode()) {
-            abort(404);
+        if ($method === 'va' && $channel !== null) {
+            $payload['va_numbers'] = [['bank' => $channel, 'va_number' => 'dummy-va-'.$payment->midtrans_order_id]];
+        }
+
+        if ($method === 'ewallet' && $channel !== null) {
+            $payload['bank'] = $channel;
         }
 
         $payload['signature_key'] = hash(
             'sha512',
-            $payload['order_id'].$payload['status_code'].$payload['gross_amount'].(string) config('services.midtrans.server_key')
+            $payload['order_id'].$payload['status_code'].$payload['gross_amount'].trim((string) config('services.midtrans.server_key'))
         );
 
         $this->handleNotification($payload);
 
-        return redirect()->route('customer.bookings.detail', $payment->payable_id)
+        return $this->redirectToPayable($payment)
             ->with('success', 'Pembayaran berhasil. Reservasi Anda terkunci.');
+    }
+
+    /**
+     * Redirect after Snap. This route never changes payment state.
+     */
+    public function finish(Request $request): RedirectResponse
+    {
+        $orderId = $request->query('order_id');
+
+        if (! is_string($orderId) || $orderId === '') {
+            return redirect('/');
+        }
+
+        $payment = Payment::where('midtrans_order_id', $orderId)->first();
+
+        if ($payment === null) {
+            return redirect('/');
+        }
+
+        return $this->redirectToPayable($payment);
     }
 
     /**
      * Resume payment for an unpaid booking (reuses pending payment/redirect).
      */
-    public function resume(Request $request, Booking $booking): RedirectResponse
+    public function resume(Request $request, Booking $booking): SymfonyResponse
     {
         if ($booking->customer_id !== $request->user()->id) {
             abort(403);
@@ -163,9 +198,13 @@ class PaymentController extends Controller
             return redirect()->route('customer.bookings.detail', $booking);
         }
 
-        if (! in_array($booking->status, ['pending', 'confirmed'])) {
+        if (! $this->isBookingOpen($booking)) {
+            if ($booking->status === 'pending' && $booking->lock_expires_at?->isPast()) {
+                $this->bookingService->cancel($booking, 'system', 'Pembayaran tidak diselesaikan dalam 15 menit');
+            }
+
             return redirect()->route('customer.bookings.detail', $booking)
-                ->with('error', 'Reservasi tidak dapat dilanjutkan ke pembayaran.');
+                ->with('error', 'Pembayaran tidak dapat dilanjutkan karena reservasi sudah tidak aktif atau waktu habis.');
         }
 
         $url = $this->bookingWizardService->resumePayment($request->user(), $booking);
@@ -175,7 +214,16 @@ class PaymentController extends Controller
                 ->with('error', 'Gagal membuat pembayaran. Silakan coba lagi.');
         }
 
-        return redirect()->away($url);
+        return Inertia::location($url);
+    }
+
+    private function isBookingOpen(Booking $booking): bool
+    {
+        if (! in_array($booking->status, ['pending', 'confirmed'], true)) {
+            return false;
+        }
+
+        return $booking->lock_expires_at === null || ! $booking->lock_expires_at->isPast();
     }
 
     private function isPayableOpen(Payment $payment): bool
@@ -186,11 +234,20 @@ class PaymentController extends Controller
             return true;
         }
 
-        if (! in_array($payable->status, ['pending', 'confirmed'], true)) {
-            return false;
-        }
+        return $this->isBookingOpen($payable);
+    }
 
-        return $payable->lock_expires_at === null || ! $payable->lock_expires_at->isPast();
+    private function redirectToPayable(Payment $payment, ?string $error = null): RedirectResponse
+    {
+        $payable = $payment->payable;
+
+        $response = match (true) {
+            $payable instanceof Booking => redirect()->route('customer.bookings.detail', $payable),
+            $payable instanceof MenuOrder => redirect()->route('customer.orders.detail', $payable),
+            default => redirect('/'),
+        };
+
+        return $error === null ? $response : $response->with('error', $error);
     }
 
     private function authorizePayable(Request $request, Payment $payment): void
@@ -208,18 +265,18 @@ class PaymentController extends Controller
     private function handleNotification(array $payload): JsonResponse
     {
         $orderId = $payload['order_id'] ?? null;
-        $statusCode = (string) ($payload['status_code'] ?? '');
-        $grossAmount = (string) ($payload['gross_amount'] ?? '0');
-        $signatureKey = $payload['signature_key'] ?? '';
-        $transactionStatus = $payload['transaction_status'] ?? '';
 
-        if ($orderId === null) {
-            return response()->json(['success' => false], 200);
+        if (! is_string($orderId) || $orderId === '') {
+            return $this->successResponse();
         }
 
-        try {
-            $this->midtransService->verifySignature($orderId, $statusCode, $grossAmount, $signatureKey);
-        } catch (\Exception $exception) {
+        $statusCode = $this->stringValue($payload['status_code'] ?? '');
+        $grossAmount = $this->stringValue($payload['gross_amount'] ?? '0');
+        $signatureKey = $this->stringValue($payload['signature_key'] ?? '');
+        $transactionStatus = $this->stringValue($payload['transaction_status'] ?? '');
+        $fraudStatus = $this->stringValue($payload['fraud_status'] ?? '');
+
+        if (! $this->paymentGateway->verifySignature($orderId, $statusCode, $grossAmount, $signatureKey)) {
             Log::warning('Midtrans webhook signature invalid', ['order_id' => $orderId]);
 
             return response()->json([
@@ -229,36 +286,251 @@ class PaymentController extends Controller
             ], 401);
         }
 
-        $payment = Payment::where('midtrans_order_id', $orderId)->first();
+        return DB::transaction(function () use ($orderId, $grossAmount, $statusCode, $transactionStatus, $fraudStatus, $payload): JsonResponse {
+            $payment = Payment::where('midtrans_order_id', $orderId)->lockForUpdate()->first();
 
-        if ($payment === null) {
-            return response()->json(['success' => true], 200);
+            if ($payment === null) {
+                return $this->successResponse();
+            }
+
+            if (! $this->amountsMatch($payment, $grossAmount)) {
+                Log::critical('Midtrans webhook amount mismatch', [
+                    'order_id' => $orderId,
+                    'payment_id' => $payment->id,
+                    'expected' => (string) $payment->amount,
+                    'received' => $grossAmount,
+                ]);
+
+                return $this->successResponse();
+            }
+
+            return $this->processNotification($payment, $payload, $statusCode, $transactionStatus, $fraudStatus);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function processNotification(
+        Payment $payment,
+        array $payload,
+        string $statusCode,
+        string $transactionStatus,
+        string $fraudStatus,
+    ): JsonResponse {
+        $metadata = $this->metadataFor($payload);
+
+        if ($payment->status === 'refunded') {
+            return $this->successResponse();
         }
 
-        $newStatus = match ($transactionStatus) {
-            'settlement', 'capture' => 'success',
-            'deny', 'cancel', 'expire' => 'failed',
-            'refund' => 'refunded',
-            default => $payment->status,
-        };
+        if ($payment->status === 'success') {
+            if ($transactionStatus === 'refund') {
+                $payment->update([...$metadata, 'status' => 'refunded']);
 
-        $payment->update([
-            'status' => $newStatus,
-            'paid_at' => $newStatus === 'success' ? now() : $payment->paid_at,
-        ]);
+                return $this->successResponse();
+            }
 
-        if ($newStatus === 'success') {
-            $payable = $payment->payable;
+            if ($this->isSuccessNotification($statusCode, $transactionStatus, $fraudStatus)) {
+                $payment->update($metadata);
+                $this->recoverSuccess($payment);
+            }
 
-            if ($payable instanceof Booking) {
+            return $this->successResponse();
+        }
+
+        if ($this->isSuccessNotification($statusCode, $transactionStatus, $fraudStatus)) {
+            $payment->update([
+                ...$metadata,
+                'status' => 'success',
+                'paid_at' => $payment->paid_at ?? now(),
+            ]);
+
+            $this->applySuccess($payment);
+
+            return $this->successResponse();
+        }
+
+        if (in_array($transactionStatus, ['deny', 'cancel', 'expire'], true)) {
+            $payment->update([...$metadata, 'status' => 'failed']);
+
+            return $this->successResponse();
+        }
+
+        $payment->update($metadata);
+
+        return $this->successResponse();
+    }
+
+    private function applySuccess(Payment $payment): void
+    {
+        $payable = $payment->payable;
+
+        if ($payable instanceof Booking) {
+            $payable = $this->lockBooking($payable);
+
+            if (in_array($payable->status, ['pending', 'confirmed'], true)) {
                 $this->bookingService->confirmPayment($payable);
+
+                return;
             }
 
-            if ($payable instanceof MenuOrder) {
-                $payable->update(['payment_status' => 'paid', 'status' => 'confirmed']);
+            if (in_array($payable->status, ['cancelled', 'completed'], true)) {
+                $this->ensureLateRefund($payment, $payable);
+                $this->logLateSettlement($payment, $payable);
+            }
+
+            return;
+        }
+
+        if ($payable instanceof MenuOrder) {
+            $payable->update([
+                'payment_status' => 'paid',
+                'status' => 'confirmed',
+            ]);
+        }
+    }
+
+    private function recoverSuccess(Payment $payment): void
+    {
+        $payable = $payment->payable;
+
+        if (! $payable instanceof Booking) {
+            return;
+        }
+
+        $payable = $this->lockBooking($payable);
+
+        if ($payable->payment_status === 'paid') {
+            return;
+        }
+
+        if (in_array($payable->status, ['pending', 'confirmed'], true)) {
+            $this->bookingService->confirmPayment($payable);
+
+            return;
+        }
+
+        if (in_array($payable->status, ['cancelled', 'completed'], true)) {
+            $this->ensureLateRefund($payment, $payable);
+            $this->logLateSettlement($payment, $payable);
+        }
+    }
+
+    private function lockBooking(Booking $booking): Booking
+    {
+        return Booking::whereKey($booking->id)->lockForUpdate()->firstOrFail();
+    }
+
+    private function ensureLateRefund(Payment $payment, Booking $booking): void
+    {
+        $refund = RefundRequest::firstOrCreate(
+            [
+                'booking_id' => $booking->id,
+                'status' => RefundRequestStatus::Pending->value,
+            ],
+            [
+                'customer_id' => $booking->customer_id,
+                'amount' => $payment->amount,
+                'reason' => 'Pembayaran diterima setelah booking tidak aktif',
+                'initiated_by' => InitiatedBy::System->value,
+            ],
+        );
+
+        Log::info('Midtrans late settlement refund request ensured', [
+            'booking_id' => $booking->id,
+            'refund_id' => $refund->id,
+        ]);
+    }
+
+    private function logLateSettlement(Payment $payment, Booking $booking): void
+    {
+        Log::critical('Midtrans late settlement', [
+            'order_id' => $payment->midtrans_order_id,
+            'payment_id' => $payment->id,
+            'booking_id' => $booking->id,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function metadataFor(array $payload): array
+    {
+        $metadata = [];
+
+        $transactionId = $payload['transaction_id'] ?? null;
+
+        if (is_scalar($transactionId) && (string) $transactionId !== '') {
+            $metadata['midtrans_transaction_id'] = (string) $transactionId;
+            $metadata['gateway_reference'] = (string) $transactionId;
+        }
+
+        $paymentType = $payload['payment_type'] ?? null;
+
+        if (is_scalar($paymentType) && (string) $paymentType !== '') {
+            $metadata['payment_method'] = (string) $paymentType;
+        }
+
+        $channel = $this->paymentChannel($payload);
+
+        if ($channel !== null) {
+            $metadata['payment_channel'] = $channel;
+        }
+
+        return $metadata;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function paymentChannel(array $payload): ?string
+    {
+        $vaNumbers = $payload['va_numbers'] ?? null;
+
+        if (is_array($vaNumbers) && isset($vaNumbers[0]) && is_array($vaNumbers[0])) {
+            $bank = $vaNumbers[0]['bank'] ?? null;
+
+            if (is_scalar($bank) && (string) $bank !== '') {
+                return (string) $bank;
             }
         }
 
-        return response()->json(['success' => true], 200);
+        foreach (['bank', 'store'] as $key) {
+            $value = $payload[$key] ?? null;
+
+            if (is_scalar($value) && (string) $value !== '') {
+                return (string) $value;
+            }
+        }
+
+        return null;
+    }
+
+    private function amountsMatch(Payment $payment, string $grossAmount): bool
+    {
+        if (! is_numeric($grossAmount)) {
+            return false;
+        }
+
+        return (int) round((float) $payment->amount * 100) === (int) round((float) $grossAmount * 100);
+    }
+
+    private function isSuccessNotification(string $statusCode, string $transactionStatus, string $fraudStatus): bool
+    {
+        return $statusCode === '200'
+            && $fraudStatus !== 'challenge'
+            && ($transactionStatus === 'settlement' || ($transactionStatus === 'capture' && $fraudStatus === 'accept'));
+    }
+
+    private function stringValue(mixed $value): string
+    {
+        return is_scalar($value) ? (string) $value : '';
+    }
+
+    private function successResponse(): JsonResponse
+    {
+        return response()->json(['success' => true]);
     }
 }

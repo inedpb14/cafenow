@@ -84,6 +84,13 @@ export default function CustomerBookingDetail({ booking }: BookingDetailProps) {
                     </span>
                 </div>
 
+                {flash.error && (
+                    <div className="p-4 bg-red-50 border-2 border-red-600 text-red-700 text-xs font-bold flex items-start gap-2">
+                        <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+                        <span>{flash.error}</span>
+                    </div>
+                )}
+
                 {/* Cafe Hero Information Card */}
                 <div className="block-card p-6 sm:p-8 bg-white border-2 border-[var(--text)] space-y-6">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b-2 border-[var(--text)] pb-6">
@@ -170,6 +177,11 @@ export default function CustomerBookingDetail({ booking }: BookingDetailProps) {
                             <span>Total Pembayaran:</span>
                             <span>{formatPrice(booking.total_price)}</span>
                         </div>
+                        {!isPaid && booking.status === 'pending' && booking.lock_expires_at && (
+                            <p className="pt-2 text-[10px] text-amber-700">
+                                Selesaikan pembayaran sebelum {new Date(booking.lock_expires_at).toLocaleString('id-ID')}. Setelah itu reservasi dibatalkan otomatis.
+                            </p>
+                        )}
                     </div>
 
                     {/* Actions */}

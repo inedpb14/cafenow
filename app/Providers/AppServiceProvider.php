@@ -2,29 +2,16 @@
 
 namespace App\Providers;
 
-use App\Events\BookingCancelled;
-use App\Events\BookingCheckIn;
-use App\Events\BookingConfirmed;
-use App\Events\BookingExtended;
-use App\Events\BookingRescheduled;
-use App\Events\OrderPlaced;
-use App\Events\PaymentReceived;
-use App\Listeners\SendBookingCancelledNotification;
-use App\Listeners\SendBookingCheckInNotification;
-use App\Listeners\SendBookingConfirmedNotification;
-use App\Listeners\SendBookingExtendedNotification;
-use App\Listeners\SendBookingRescheduledNotification;
-use App\Listeners\SendOrderPlacedNotification;
-use App\Listeners\SendPaymentReceivedNotification;
 use App\Models\Booking;
 use App\Models\MenuOrder;
+use App\Services\Payment\MidtransService;
+use App\Services\Payment\PaymentGateway;
 use Carbon\CarbonImmutable;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
@@ -36,7 +23,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->bind(PaymentGateway::class, MidtransService::class);
     }
 
     /**
@@ -52,21 +39,6 @@ class AppServiceProvider extends ServiceProvider
         $this->configureDefaults();
         $this->configureRateLimiting();
         $this->registerSqliteMathFunctions();
-        $this->registerEventListeners();
-    }
-
-    /**
-     * Register event→listener mappings.
-     */
-    private function registerEventListeners(): void
-    {
-        Event::listen(BookingConfirmed::class, SendBookingConfirmedNotification::class);
-        Event::listen(BookingCancelled::class, SendBookingCancelledNotification::class);
-        Event::listen(BookingRescheduled::class, SendBookingRescheduledNotification::class);
-        Event::listen(BookingExtended::class, SendBookingExtendedNotification::class);
-        Event::listen(BookingCheckIn::class, SendBookingCheckInNotification::class);
-        Event::listen(PaymentReceived::class, SendPaymentReceivedNotification::class);
-        Event::listen(OrderPlaced::class, SendOrderPlacedNotification::class);
     }
 
     /**

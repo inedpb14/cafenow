@@ -44,6 +44,8 @@ Route::get('logout', function (Request $request) {
 Route::inertia('cafes', 'cafes/index')->name('cafes.index');
 Route::get('cafes/{cafe}', [CafeController::class, 'show'])->name('cafes.detail');
 
+Route::get('payments/finish', [PaymentController::class, 'finish'])->name('payments.finish');
+
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', function (Request $request) {
         $user = $request->user();

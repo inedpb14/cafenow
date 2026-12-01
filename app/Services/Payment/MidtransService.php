@@ -5,85 +5,68 @@ declare(strict_types=1);
 namespace App\Services\Payment;
 
 use App\Exceptions\PaymentFailedException;
-use App\Exceptions\WebhookSignatureException;
-use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Midtrans\Config;
+use Midtrans\Snap;
+use Midtrans\Transaction;
 
-readonly class MidtransService
+readonly class MidtransService implements PaymentGateway
 {
-    private string $serverKey;
-
-    private string $snapUrl;
-
-    private string $coreApiUrl;
-
-    public function __construct()
-    {
-        $this->serverKey = (string) (config('services.midtrans.server_key') ?? '');
-        $host = config('services.midtrans.is_production') ? 'app.midtrans.com' : 'app.sandbox.midtrans.com';
-        $this->snapUrl = "https://{$host}/snap/v1/transactions";
-        $this->coreApiUrl = (config('services.midtrans.is_production') ? 'https://api.midtrans.com/v2' : 'https://api.sandbox.midtrans.com/v2');
-    }
-
     public function isDummyMode(): bool
     {
-        return $this->serverKey === '';
+        return $this->serverKey() === '';
     }
 
     /**
-     * @param array<string, mixed> $params
+     * @param  array<string, mixed>  $params
      * @return array<string, mixed>
      */
     public function createTransaction(array $params): array
     {
         if ($this->isDummyMode()) {
+            $orderId = (string) ($params['order_id'] ?? '');
+
             return [
-                'token' => 'dummy-'.$params['order_id'],
-                'redirect_url' => route('payments.simulate', $params['order_id']),
-                'transaction_id' => 'dummy-tx-'.$params['order_id'],
+                'token' => 'dummy-'.$orderId,
+                'redirect_url' => route('payments.simulate', $orderId),
             ];
         }
 
-        $payload = [
-            'transaction_details' => [
-                'order_id' => $params['order_id'],
-                'gross_amount' => (int) $params['amount'],
-                'expiry' => [
-                    'duration' => 15,
-                    'unit' => 'minutes',
-                ],
-            ],
-            'item_details' => $params['items'] ?? [],
-            'customer_details' => $params['customer'] ?? [],
-        ];
+        $this->configureSdk();
 
         try {
-            $response = Http::withBasicAuth($this->serverKey, '')
-                ->post($this->snapUrl, $payload);
+            $response = Snap::createTransaction($this->snapPayload($params));
+        } catch (\Exception $exception) {
+            Log::error('Midtrans Snap create failed', [
+                'order_id' => $params['order_id'] ?? null,
+                'error' => $exception->getMessage(),
+            ]);
 
-            if (! $response->successful()) {
-                throw new PaymentFailedException(
-                    'Midtrans: '.($response->json('error_messages.0') ?? $response->json('status_message') ?? 'Unknown error')
-                );
-            }
-
-            return $response->json();
-        } catch (ConnectionException $e) {
-            Log::error('Midtrans connection failed', ['order_id' => $params['order_id'], 'error' => $e->getMessage()]);
-            throw new PaymentFailedException('Gagal terhubung ke payment gateway');
+            throw new PaymentFailedException('Gagal membuat transaksi pembayaran');
         }
+
+        $result = (array) $response;
+
+        if (! isset($result['token'], $result['redirect_url'])) {
+            Log::error('Midtrans Snap response invalid', [
+                'order_id' => $params['order_id'] ?? null,
+            ]);
+
+            throw new PaymentFailedException('Respons payment gateway tidak valid');
+        }
+
+        return $result;
     }
 
-    public function verifySignature(string $orderId, string $statusCode, string $grossAmount, string $signatureKey): bool
-    {
-        $expected = hash('sha512', $orderId.$statusCode.$grossAmount.$this->serverKey);
+    public function verifySignature(
+        string $orderId,
+        string $statusCode,
+        string $grossAmount,
+        string $signatureKey,
+    ): bool {
+        $expected = hash('sha512', $orderId.$statusCode.$grossAmount.$this->signatureSecretKey());
 
-        if (! hash_equals($expected, $signatureKey)) {
-            throw new WebhookSignatureException;
-        }
-
-        return true;
+        return hash_equals($expected, $signatureKey);
     }
 
     /**
@@ -91,17 +74,20 @@ readonly class MidtransService
      */
     public function refund(string $orderId, float $amount): array
     {
-        try {
-            $response = Http::withBasicAuth($this->serverKey, '')
-                ->post("{$this->coreApiUrl}/charge/{$orderId}/refund", [
-                    'amount' => $amount,
-                ]);
+        $this->configureSdk();
 
-            return $response->json();
-        } catch (ConnectionException $e) {
-            Log::error('Midtrans refund failed', ['order_id' => $orderId, 'error' => $e->getMessage()]);
+        try {
+            $response = $this->requestRefund($orderId, (int) round($amount));
+        } catch (\Exception $exception) {
+            Log::error('Midtrans refund failed', [
+                'order_id' => $orderId,
+                'error' => $exception->getMessage(),
+            ]);
+
             throw new PaymentFailedException('Gagal memproses refund');
         }
+
+        return (array) $response;
     }
 
     /**
@@ -109,9 +95,123 @@ readonly class MidtransService
      */
     public function status(string $orderId): array
     {
-        $response = Http::withBasicAuth($this->serverKey, '')
-            ->get("{$this->coreApiUrl}/{$orderId}/status");
+        $this->configureSdk();
 
-        return $response->json();
+        try {
+            $response = $this->requestStatus($orderId);
+        } catch (\Exception $exception) {
+            Log::error('Midtrans status failed', [
+                'order_id' => $orderId,
+                'error' => $exception->getMessage(),
+            ]);
+
+            throw new PaymentFailedException('Gagal mengambil status pembayaran');
+        }
+
+        return (array) $response;
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @return array<string, mixed>
+     */
+    protected function snapPayload(array $params): array
+    {
+        $amount = (int) round((float) ($params['amount'] ?? 0));
+        $payload = [
+            'transaction_details' => [
+                'order_id' => (string) ($params['order_id'] ?? ''),
+                'gross_amount' => $amount,
+            ],
+            'expiry' => [
+                'duration' => 15,
+                'unit' => 'minutes',
+            ],
+            'callbacks' => [
+                'finish' => route('payments.finish'),
+                'error' => route('payments.finish'),
+                'unfinish' => route('payments.finish'),
+            ],
+        ];
+
+        $customer = $params['customer'] ?? null;
+
+        if (is_array($customer) && $customer !== []) {
+            $payload['customer_details'] = $customer;
+        }
+
+        $items = $params['items'] ?? null;
+
+        if (is_array($items) && $items !== [] && $this->itemsMatchAmount($items, $amount)) {
+            $payload['item_details'] = $items;
+        }
+
+        return $payload;
+    }
+
+    protected function requestRefund(string $orderId, int $amount): mixed
+    {
+        return Transaction::refund($orderId, ['amount' => $amount]);
+    }
+
+    protected function requestStatus(string $orderId): mixed
+    {
+        return Transaction::status($orderId);
+    }
+
+    private function configureSdk(): void
+    {
+        Config::$serverKey = $this->serverKey();
+        Config::$clientKey = trim((string) config('services.midtrans.client_key'));
+        Config::$isProduction = (bool) config('services.midtrans.is_production');
+        Config::$isSanitized = true;
+        Config::$is3ds = true;
+        Config::$curlOptions = [
+            CURLOPT_TIMEOUT => 10,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_HTTPHEADER => ['Expect:'],
+        ];
+    }
+
+    private function serverKey(): string
+    {
+        return trim((string) config('services.midtrans.server_key'));
+    }
+
+    private function signatureSecretKey(): string
+    {
+        if ($this->isDummyMode()) {
+            return $this->serverKey();
+        }
+
+        $signatureSecretKey = trim((string) config('services.midtrans.signature_secret_key'));
+
+        // Midtrans switched notification signatures to this key on 28 Oct 2026.
+        return $signatureSecretKey !== '' ? $signatureSecretKey : $this->serverKey();
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $items
+     */
+    private function itemsMatchAmount(array $items, int $amount): bool
+    {
+        $total = 0;
+
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                return false;
+            }
+
+            $price = $item['price'] ?? null;
+            $quantity = $item['quantity'] ?? null;
+
+            if (! is_numeric($price) || ! is_numeric($quantity)) {
+                return false;
+            }
+
+            $total += (int) round((float) $price) * (int) $quantity;
+        }
+
+        return $total === $amount;
     }
 }

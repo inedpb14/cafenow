@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Enums\PayableType;
 use Database\Factories\BookingFactory;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 
 /**
  * @property int $id
@@ -17,9 +20,9 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property int $table_id
  * @property int $customer_id
  * @property int|null $booking_rule_id
- * @property \Illuminate\Support\Carbon $booking_date
- * @property \Illuminate\Support\Carbon $start_time
- * @property \Illuminate\Support\Carbon $end_time
+ * @property Carbon $booking_date
+ * @property Carbon $start_time
+ * @property Carbon $end_time
  * @property int $duration_minutes
  * @property int $guest_count
  * @property string $status
@@ -31,21 +34,21 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property string $payment_status
  * @property string|null $payment_id
  * @property string $booking_reference
- * @property \Illuminate\Support\Carbon|null $lock_expires_at
- * @property \Illuminate\Support\Carbon|null $check_in_time
- * @property \Illuminate\Support\Carbon|null $check_out_time
+ * @property Carbon|null $lock_expires_at
+ * @property Carbon|null $check_in_time
+ * @property Carbon|null $check_out_time
  * @property int $extend_count
  * @property string|null $cancelled_by
  * @property string|null $cancellation_reason
  * @property string|null $customer_notes
- * @property \Illuminate\Support\Carbon|null $created_at
- * @property \Illuminate\Support\Carbon|null $updated_at
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
  * @property-read Cafe $cafe
  * @property-read Table $table
  * @property-read User $customer
  * @property-read BookingRule|null $bookingRule
  * @property-read Payment|null $payment
- * @property-read \Illuminate\Database\Eloquent\Collection<int, MenuOrder> $menuOrders
+ * @property-read Collection<int, MenuOrder> $menuOrders
  * @property-read RefundRequest|null $refundRequest
  */
 class Booking extends Model
@@ -81,6 +84,20 @@ class Booking extends Model
             'check_in_time' => 'datetime',
             'check_out_time' => 'datetime',
         ];
+    }
+
+    protected static function booted(): void
+    {
+        static::updated(function (Booking $booking): void {
+            if (! $booking->wasChanged('status') || $booking->status !== 'cancelled') {
+                return;
+            }
+
+            Payment::where('payable_type', PayableType::Booking->value)
+                ->where('payable_id', $booking->id)
+                ->where('status', 'pending')
+                ->update(['status' => 'failed']);
+        });
     }
 
     /**

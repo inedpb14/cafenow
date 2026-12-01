@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Booking;
 
+use App\Exceptions\PaymentFailedException;
 use App\Models\Booking;
 use App\Models\BookingRule;
 use App\Models\Cafe;
@@ -11,8 +12,9 @@ use App\Models\MenuItem;
 use App\Models\Payment;
 use App\Models\Table;
 use App\Models\User;
+use App\Services\Payment\PaymentGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Http;
+use Mockery\MockInterface;
 use Tests\TestCase;
 
 final class BookingWizardFlowTest extends TestCase
@@ -97,13 +99,12 @@ final class BookingWizardFlowTest extends TestCase
     {
         $this->actingAs($this->customer);
 
-        Http::fake([
-            '*' => Http::response([
+        $this->mock(PaymentGateway::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('createTransaction')->once()->andReturn([
                 'token' => 'snap-token-123',
-                'transaction_id' => 'midtrans-tx-1',
                 'redirect_url' => 'https://app.sandbox.midtrans.com/snap/v2/vt-1',
-            ], 200),
-        ]);
+            ]);
+        });
 
         $response = $this->post("/cafes/{$this->cafe->id}/book", [
             'table_id' => $this->table->id,
@@ -126,6 +127,42 @@ final class BookingWizardFlowTest extends TestCase
 
         $payment = Payment::firstOrFail();
         $this->assertEquals('pending', $payment->status);
+    }
+
+    public function test_payment_amount_is_rounded_to_whole_rupiah(): void
+    {
+        $this->actingAs($this->customer);
+
+        $this->rule->update(['price' => 25000.60]);
+        $this->menu->update(['price' => 10000.40]);
+
+        $this->mock(PaymentGateway::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('createTransaction')
+                ->once()
+                ->with(\Mockery::on(fn (array $params): bool => $params['amount'] === 45001))
+                ->andReturn([
+                    'token' => 'snap-token-123',
+                    'redirect_url' => 'https://app.sandbox.midtrans.com/snap/v2/vt-1',
+                ]);
+        });
+
+        $this->post("/cafes/{$this->cafe->id}/book", [
+            'table_id' => $this->table->id,
+            'booking_rule_id' => $this->rule->id,
+            'booking_date' => today()->addWeek()->format('Y-m-d'),
+            'start_time' => '10:00',
+            'duration_minutes' => 120,
+            'guest_count' => 2,
+            'items' => [
+                ['menu_item_id' => $this->menu->id, 'quantity' => 2],
+            ],
+        ])->assertRedirect();
+
+        $booking = Booking::firstOrFail();
+        $payment = Payment::firstOrFail();
+
+        $this->assertSame('45001.00', $booking->total_price);
+        $this->assertSame('45001.00', $payment->amount);
     }
 
     public function test_dummy_mode_redirects_to_simulate_page_and_pay_confirms_booking(): void
@@ -181,9 +218,9 @@ final class BookingWizardFlowTest extends TestCase
     {
         $this->actingAs($this->customer);
 
-        Http::fake([
-            '*' => Http::response([], 500),
-        ]);
+        $this->mock(PaymentGateway::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('createTransaction')->once()->andThrow(new PaymentFailedException);
+        });
 
         $response = $this->post("/cafes/{$this->cafe->id}/book", [
             'table_id' => $this->table->id,

@@ -81,6 +81,25 @@ final class PaymentResumeTest extends TestCase
         $this->assertDatabaseHas('payments', ['id' => $payment->id, 'status' => 'pending']);
     }
 
+    public function test_inertia_resume_hands_external_snap_url_to_client(): void
+    {
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $this->booking->id,
+            'amount' => $this->booking->total_price,
+            'status' => 'pending',
+            'midtrans_order_id' => 'ORDER-INERTIA',
+            'snap_redirect_url' => 'https://app.snap.midtrans.com/v2/ORDER-INERTIA',
+        ]);
+
+        $this->actingAs($this->customer);
+
+        $response = $this->withHeaders(['X-Inertia' => 'true'])
+            ->post(route('payments.resume', $this->booking));
+
+        $response->assertHeader('X-Inertia-Location', 'https://app.snap.midtrans.com/v2/ORDER-INERTIA');
+    }
+
     public function test_resume_creates_fresh_payment_when_none_pending_exists(): void
     {
         $this->actingAs($this->customer);
@@ -125,6 +144,41 @@ final class PaymentResumeTest extends TestCase
         $response->assertRedirect(route('customer.bookings.detail', $this->booking->id));
         $response->assertSessionHas('error');
         $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_resume_expired_lock_is_rejected_without_creating_payment(): void
+    {
+        $this->booking->update(['lock_expires_at' => now()->subMinute()]);
+
+        $this->actingAs($this->customer);
+
+        $response = $this->post(route('payments.resume', $this->booking));
+
+        $response->assertRedirect(route('customer.bookings.detail', $this->booking->id));
+        $response->assertSessionHas('error');
+        $this->assertDatabaseCount('payments', 0);
+        $this->assertSame('cancelled', $this->booking->fresh()->status);
+    }
+
+    public function test_resume_expired_lock_fails_existing_pending_payment(): void
+    {
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $this->booking->id,
+            'amount' => $this->booking->total_price,
+            'status' => 'pending',
+            'midtrans_order_id' => 'ORDER-EXPIRED-RESUME',
+        ]);
+        $this->booking->update(['lock_expires_at' => now()->subMinute()]);
+
+        $this->actingAs($this->customer);
+
+        $response = $this->post(route('payments.resume', $this->booking));
+
+        $response->assertRedirect(route('customer.bookings.detail', $this->booking->id));
+        $response->assertSessionHas('error');
+        $this->assertSame('cancelled', $this->booking->fresh()->status);
+        $this->assertSame('failed', $payment->fresh()->status);
     }
 
     public function test_resume_other_customers_booking_is_forbidden(): void

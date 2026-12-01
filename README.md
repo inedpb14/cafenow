@@ -112,6 +112,7 @@ Jika ingin menggunakan fitur pembayaran Midtrans dan WebSocket:
 ```env
 # Midtrans Gateway (Kosongkan SERVER_KEY untuk mode Dummy Simulator lokal)
 MIDTRANS_SERVER_KEY=
+MIDTRANS_SIGNATURE_SECRET_KEY=
 MIDTRANS_CLIENT_KEY=
 MIDTRANS_MERCHANT_ID=
 MIDTRANS_IS_PRODUCTION=false
