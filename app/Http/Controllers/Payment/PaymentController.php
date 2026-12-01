@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Payment;
 
+use App\Exceptions\PaymentFailedException;
 use App\Exceptions\PaymentWindowExpiringException;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PaymentResource;
@@ -40,7 +41,11 @@ class PaymentController extends Controller
         $user = $request->user();
         $payable = $payment->payable;
 
-        if ($payable !== null && ($payable instanceof Booking || $payable instanceof MenuOrder) && $payable->customer_id !== $user->id) {
+        if (! $payable instanceof Booking && ! $payable instanceof MenuOrder) {
+            abort(403);
+        }
+
+        if ($payable->customer_id !== $user->id) {
             abort(403);
         }
 
@@ -52,6 +57,8 @@ class PaymentController extends Controller
 
     public function webhook(Request $request): JsonResponse
     {
+        $this->ensureGatewayConfigured();
+
         if ($this->paymentGateway->isDummyMode()) {
             abort(404);
         }
@@ -67,6 +74,8 @@ class PaymentController extends Controller
      */
     public function simulatePage(Request $request, string $orderId): Response|RedirectResponse
     {
+        $this->ensureGatewayConfigured();
+
         if (! $this->paymentGateway->isDummyMode()) {
             abort(404);
         }
@@ -102,6 +111,8 @@ class PaymentController extends Controller
      */
     public function simulatePay(Request $request, string $orderId): RedirectResponse
     {
+        $this->ensureGatewayConfigured();
+
         if (! $this->paymentGateway->isDummyMode()) {
             abort(404);
         }
@@ -168,7 +179,7 @@ class PaymentController extends Controller
     }
 
     /**
-     * Redirect after Snap. This route never changes payment state.
+     * Redirect after Snap and reconcile the local status with the gateway.
      */
     public function finish(Request $request): RedirectResponse
     {
@@ -182,6 +193,19 @@ class PaymentController extends Controller
 
         if ($payment === null) {
             return redirect('/');
+        }
+
+        $this->authorizePayable($request, $payment);
+        $this->ensureGatewayConfigured();
+
+        if (! $this->paymentGateway->isDummyMode()) {
+            try {
+                $this->processStatus($payment, $this->paymentGateway->status($orderId));
+            } catch (PaymentFailedException) {
+                Log::warning('Midtrans finish status sync failed', ['order_id' => $orderId]);
+
+                return $this->redirectToPayable($payment, 'Terjadi kendala. Silakan coba lagi.');
+            }
         }
 
         return $this->redirectToPayable($payment);
@@ -270,6 +294,15 @@ class PaymentController extends Controller
         }
     }
 
+    private function ensureGatewayConfigured(): void
+    {
+        try {
+            $this->paymentGateway->assertConfigured();
+        } catch (PaymentFailedException) {
+            abort(503);
+        }
+    }
+
     /**
      * @param  array<string, mixed>  $payload
      */
@@ -325,6 +358,52 @@ class PaymentController extends Controller
         }
 
         return $response;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function processStatus(Payment $payment, array $payload): void
+    {
+        $statusOrderId = $this->stringValue($payload['order_id'] ?? '');
+
+        if ($statusOrderId !== '' && $statusOrderId !== $payment->midtrans_order_id) {
+            Log::critical('Midtrans status order mismatch', [
+                'payment_id' => $payment->id,
+                'expected' => $payment->midtrans_order_id,
+                'received' => $statusOrderId,
+            ]);
+
+            return;
+        }
+
+        $statusCode = $this->stringValue($payload['status_code'] ?? '');
+        $grossAmount = $this->stringValue($payload['gross_amount'] ?? '0');
+        $transactionStatus = $this->stringValue($payload['transaction_status'] ?? '');
+        $fraudStatus = $this->stringValue($payload['fraud_status'] ?? '');
+
+        DB::transaction(function () use ($payment, $payload, $statusCode, $grossAmount, $transactionStatus, $fraudStatus): void {
+            $locked = Payment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
+
+            if (! $this->amountsMatch($locked, $grossAmount)) {
+                Log::critical('Midtrans status amount mismatch', [
+                    'order_id' => $locked->midtrans_order_id,
+                    'payment_id' => $locked->id,
+                    'expected' => (string) $locked->amount,
+                    'received' => $grossAmount,
+                ]);
+
+                return;
+            }
+
+            $this->processNotification($locked, $payload, $statusCode, $transactionStatus, $fraudStatus);
+        });
+
+        $freshPayment = Payment::find($payment->id);
+
+        if ($freshPayment !== null) {
+            $this->refundService->processPendingSystemRefund($freshPayment);
+        }
     }
 
     /**

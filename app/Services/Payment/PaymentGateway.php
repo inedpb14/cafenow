@@ -8,6 +8,8 @@ interface PaymentGateway
 {
     public function isDummyMode(): bool;
 
+    public function assertConfigured(): void;
+
     /**
      * @param  array<string, mixed>  $params
      * @return array<string, mixed>

@@ -142,20 +142,25 @@ final class MidtransServiceTest extends TestCase
         $this->assertFalse($service->verifySignature('ORDER-UNIT-7', '200', $grossAmount, 'wrong'));
     }
 
-    public function test_signature_verification_uses_signature_secret_key_when_configured(): void
+    public function test_signature_verification_accepts_current_previous_and_server_keys(): void
     {
         config([
             'services.midtrans.server_key' => 'SB-Mid-server-unit',
             'services.midtrans.signature_secret_key' => 'signature-secret-unit',
+            'services.midtrans.signature_secret_key_previous' => 'previous-signature-secret-unit',
         ]);
 
         $service = new MidtransService;
         $grossAmount = '50000.00';
-        $signature = hash('sha512', 'ORDER-UNIT-7'.'200'.$grossAmount.'signature-secret-unit');
+        $currentSignature = hash('sha512', 'ORDER-UNIT-7'.'200'.$grossAmount.'signature-secret-unit');
+        $previousSignature = hash('sha512', 'ORDER-UNIT-7'.'200'.$grossAmount.'previous-signature-secret-unit');
         $serverKeySignature = hash('sha512', 'ORDER-UNIT-7'.'200'.$grossAmount.'SB-Mid-server-unit');
+        $wrongSignature = hash('sha512', 'ORDER-UNIT-7'.'200'.$grossAmount.'wrong-key');
 
-        $this->assertTrue($service->verifySignature('ORDER-UNIT-7', '200', $grossAmount, $signature));
-        $this->assertFalse($service->verifySignature('ORDER-UNIT-7', '200', $grossAmount, $serverKeySignature));
+        $this->assertTrue($service->verifySignature('ORDER-UNIT-7', '200', $grossAmount, $currentSignature));
+        $this->assertTrue($service->verifySignature('ORDER-UNIT-7', '200', $grossAmount, $previousSignature));
+        $this->assertTrue($service->verifySignature('ORDER-UNIT-7', '200', $grossAmount, $serverKeySignature));
+        $this->assertFalse($service->verifySignature('ORDER-UNIT-7', '200', $grossAmount, $wrongSignature));
     }
 
     public function test_dummy_mode_does_not_return_transaction_id(): void
@@ -168,6 +173,18 @@ final class MidtransServiceTest extends TestCase
         $this->assertSame('dummy-ORDER-UNIT-8', $result['token']);
         $this->assertStringContainsString('/payments/ORDER-UNIT-8/simulate', $result['redirect_url']);
         $this->assertArrayNotHasKey('transaction_id', $result);
+    }
+
+    public function test_dummy_mode_is_disabled_in_production_even_without_server_key(): void
+    {
+        $this->app['env'] = 'production';
+        config(['services.midtrans.server_key' => '']);
+
+        $service = new MidtransService;
+
+        $this->assertFalse($service->isDummyMode());
+        $this->expectException(PaymentFailedException::class);
+        $service->createTransaction(['order_id' => 'ORDER-UNIT-PRODUCTION']);
     }
 
     public function test_refund_and_status_use_the_sdk_seam(): void

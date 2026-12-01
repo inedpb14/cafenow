@@ -14,7 +14,18 @@ readonly class MidtransService implements PaymentGateway
 {
     public function isDummyMode(): bool
     {
-        return $this->serverKey() === '';
+        return app()->environment(['local', 'testing']) && $this->serverKey() === '';
+    }
+
+    public function assertConfigured(): void
+    {
+        if ($this->isDummyMode() || $this->serverKey() !== '') {
+            return;
+        }
+
+        Log::critical('Midtrans server key missing outside dummy mode');
+
+        throw new PaymentFailedException('Payment gateway belum dikonfigurasi');
     }
 
     /**
@@ -23,6 +34,8 @@ readonly class MidtransService implements PaymentGateway
      */
     public function createTransaction(array $params): array
     {
+        $this->assertConfigured();
+
         if ($this->isDummyMode()) {
             $orderId = (string) ($params['order_id'] ?? '');
 
@@ -64,9 +77,29 @@ readonly class MidtransService implements PaymentGateway
         string $grossAmount,
         string $signatureKey,
     ): bool {
-        $expected = hash('sha512', $orderId.$statusCode.$grossAmount.$this->signatureSecretKey());
+        if ($this->isDummyMode()) {
+            $expected = hash('sha512', $orderId.$statusCode.$grossAmount.$this->serverKey());
 
-        return hash_equals($expected, $signatureKey);
+            return hash_equals($expected, $signatureKey);
+        }
+
+        foreach ($this->signatureKeys() as $keyName => $key) {
+            if ($key === '') {
+                continue;
+            }
+
+            $expected = hash('sha512', $orderId.$statusCode.$grossAmount.$key);
+
+            if (hash_equals($expected, $signatureKey)) {
+                if ($keyName !== 'signature_secret_key') {
+                    Log::info('Midtrans webhook signature matched fallback key', ['key' => $keyName]);
+                }
+
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -74,6 +107,7 @@ readonly class MidtransService implements PaymentGateway
      */
     public function refund(string $orderId, float $amount, ?string $refundKey = null): array
     {
+        $this->assertConfigured();
         $this->configureSdk();
 
         try {
@@ -106,6 +140,7 @@ readonly class MidtransService implements PaymentGateway
      */
     public function status(string $orderId): array
     {
+        $this->assertConfigured();
         $this->configureSdk();
 
         try {
@@ -196,16 +231,16 @@ readonly class MidtransService implements PaymentGateway
         return trim((string) config('services.midtrans.server_key'));
     }
 
-    private function signatureSecretKey(): string
+    /**
+     * @return array<string, string>
+     */
+    private function signatureKeys(): array
     {
-        if ($this->isDummyMode()) {
-            return $this->serverKey();
-        }
-
-        $signatureSecretKey = trim((string) config('services.midtrans.signature_secret_key'));
-
-        // Midtrans switched notification signatures to this key on 28 Oct 2026.
-        return $signatureSecretKey !== '' ? $signatureSecretKey : $this->serverKey();
+        return [
+            'signature_secret_key' => trim((string) config('services.midtrans.signature_secret_key')),
+            'signature_secret_key_previous' => trim((string) config('services.midtrans.signature_secret_key_previous')),
+            'server_key' => $this->serverKey(),
+        ];
     }
 
     /**
