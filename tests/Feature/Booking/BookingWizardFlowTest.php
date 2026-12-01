@@ -129,6 +129,71 @@ final class BookingWizardFlowTest extends TestCase
         $this->assertEquals('pending', $payment->status);
     }
 
+    public function test_free_booking_is_confirmed_without_payment(): void
+    {
+        $this->rule->update(['price' => 0]);
+        $this->actingAs($this->customer);
+
+        $this->mock(PaymentGateway::class, function (MockInterface $mock): void {
+            $mock->shouldNotReceive('createTransaction');
+        });
+
+        $response = $this->post("/cafes/{$this->cafe->id}/book", [
+            'table_id' => $this->table->id,
+            'booking_rule_id' => $this->rule->id,
+            'booking_date' => today()->addWeek()->format('Y-m-d'),
+            'start_time' => '10:00',
+            'duration_minutes' => 120,
+            'guest_count' => 2,
+        ]);
+
+        $response->assertRedirect();
+        $response->assertSessionHas('booking_success');
+
+        $booking = Booking::firstOrFail();
+        $this->assertSame('confirmed', $booking->status);
+        $this->assertSame('paid', $booking->payment_status);
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_free_table_with_preorder_still_requires_payment(): void
+    {
+        $this->rule->update(['price' => 0]);
+        $this->actingAs($this->customer);
+
+        $amount = (int) round((float) $this->menu->price);
+
+        $this->mock(PaymentGateway::class, function (MockInterface $mock) use ($amount): void {
+            $mock->shouldReceive('createTransaction')
+                ->once()
+                ->with(\Mockery::on(fn (array $params): bool => $params['amount'] === $amount))
+                ->andReturn([
+                    'token' => 'snap-token-123',
+                    'redirect_url' => 'https://app.sandbox.midtrans.com/snap/v2/vt-1',
+                ]);
+        });
+
+        $response = $this->post("/cafes/{$this->cafe->id}/book", [
+            'table_id' => $this->table->id,
+            'booking_rule_id' => $this->rule->id,
+            'booking_date' => today()->addWeek()->format('Y-m-d'),
+            'start_time' => '10:00',
+            'duration_minutes' => 120,
+            'guest_count' => 2,
+            'items' => [
+                ['menu_item_id' => $this->menu->id, 'quantity' => 1],
+            ],
+        ]);
+
+        $response->assertRedirect();
+        $response->assertSessionHas('booking_success');
+
+        $booking = Booking::firstOrFail();
+        $this->assertSame('pending', $booking->status);
+        $this->assertSame('unpaid', $booking->payment_status);
+        $this->assertSame($amount, (int) round((float) Payment::firstOrFail()->amount));
+    }
+
     public function test_payment_amount_is_rounded_to_whole_rupiah(): void
     {
         $this->actingAs($this->customer);

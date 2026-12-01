@@ -190,8 +190,15 @@ readonly class BookingWizardService
 
     private function initiatePayment(User $customer, Booking $booking): ?string
     {
-        $orderId = strtoupper(Str::random(12));
         $amount = (int) round((float) $booking->total_price);
+
+        if ($amount < 1) {
+            $this->bookingService->confirmPayment($booking);
+
+            return null;
+        }
+
+        $orderId = strtoupper(Str::random(12));
 
         $payment = Payment::create([
             'payable_type' => PayableType::Booking,

@@ -253,7 +253,11 @@ export default function BookingWizard({ id, cafe, tables, menus }: BookingWizard
                             <h2 className="font-serif text-3xl font-extrabold">Reservasi Berhasil Dibuat!</h2>
                             <p className="text-xs sm:text-sm text-emerald-800 max-w-lg mx-auto leading-relaxed font-medium">
                                 Terima kasih. Meja dan pesanan dapur Anda telah terdaftar di sistem CafeNow.
-                                {paymentUrl ? ' Lanjutkan ke pembayaran untuk mengunci reservasi Anda.' : ' Pembayaran menyusul melalui tiket digital Anda.'}
+                                {paymentUrl
+                                    ? ' Lanjutkan ke pembayaran untuk mengunci reservasi Anda.'
+                                    : Math.round(totalPrice) < 1
+                                        ? ' Reservasi gratis Anda telah dikonfirmasi.'
+                                        : ' Pembayaran menyusul melalui tiket digital Anda.'}
                             </p>
                         </div>
 

@@ -60,8 +60,10 @@ final class CreateBookingTest extends TestCase
         $this->assertDatabaseHas('bookings', [
             'cafe_id' => $this->cafe->id,
             'table_id' => $this->table->id,
-            'status' => 'pending',
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
         ]);
+        $this->assertDatabaseCount('payments', 0);
     }
 
     public function test_booking_requires_auth(): void
