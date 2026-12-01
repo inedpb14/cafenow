@@ -44,6 +44,7 @@ final class PaymentWebhookTest extends TestCase
     private function mockSuccessfulRefund(): void
     {
         $this->mock(PaymentGateway::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('assertConfigured')->andReturnNull();
             $mock->shouldReceive('verifySignature')->andReturn(true);
             $mock->shouldReceive('isDummyMode')->andReturn(false);
             $mock->shouldReceive('status')->once()->andReturn(['refunds' => []]);
@@ -771,5 +772,42 @@ final class PaymentWebhookTest extends TestCase
             'related_entity_id' => $booking->id,
             'notification_type' => 'booking_confirmed',
         ]);
+    }
+
+    public function test_webhook_is_throttled_after_sixty_requests(): void
+    {
+        $payload = [
+            'order_id' => 'ORDER-WEBHOOK-THROTTLE',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => 'wrong-signature',
+        ];
+
+        for ($i = 0; $i < 60; $i++) {
+            $this->postJson('/api/payments/webhook', $payload)->assertStatus(401);
+        }
+
+        $this->postJson('/api/payments/webhook', $payload)->assertStatus(429);
+    }
+
+    public function test_webhook_returns_service_unavailable_in_production_without_server_key(): void
+    {
+        $this->app['env'] = 'production';
+        config(['services.midtrans.server_key' => '']);
+
+        [, $booking, $payment] = $this->pendingPayment('ORDER-WEBHOOK-PRODUCTION');
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-PRODUCTION',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-PRODUCTION', '200', '50000.00'),
+        ]);
+
+        $response->assertStatus(503);
+        $this->assertSame('pending', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'pending']);
     }
 }
