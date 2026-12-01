@@ -498,6 +498,174 @@ final class PaymentWebhookTest extends TestCase
         $this->assertSame('refunded', $payment->fresh()->status);
     }
 
+    public function test_settlement_after_lock_does_not_confirm_booking_and_refunds_payment(): void
+    {
+        [, $booking, $payment] = $this->pendingPayment('ORDER-WEBHOOK-LATE');
+        $booking->update(['lock_expires_at' => now()->subMinutes(5)]);
+
+        $this->mockSuccessfulRefund();
+        Event::fake([BookingConfirmed::class]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-LATE',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'settlement_time' => now()->subMinute()->setTimezone('Asia/Jakarta')->format('Y-m-d H:i:s'),
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-LATE', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        Event::assertNotDispatched(BookingConfirmed::class);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'pending',
+            'payment_status' => 'unpaid',
+            'payment_id' => null,
+        ]);
+        $this->assertSame('refunded', $payment->fresh()->status);
+        $this->assertDatabaseHas('refund_requests', [
+            'booking_id' => $booking->id,
+            'payment_id' => $payment->id,
+            'status' => 'processed',
+            'initiated_by' => 'system',
+            'reason' => 'Pembayaran diterima setelah booking tidak aktif',
+        ]);
+    }
+
+    public function test_on_time_payment_retried_after_lock_expiry_still_confirms_booking(): void
+    {
+        [, $booking, $payment] = $this->pendingPayment('ORDER-WEBHOOK-RETRY');
+        $booking->update(['lock_expires_at' => now()->subMinutes(5)]);
+
+        Event::fake([BookingConfirmed::class]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-RETRY',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'transaction_time' => now()->subMinutes(10)->setTimezone('Asia/Jakarta')->format('Y-m-d H:i:s'),
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-RETRY', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        Event::assertDispatchedTimes(BookingConfirmed::class, 1);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'payment_id' => $payment->id,
+        ]);
+        $this->assertDatabaseCount('refund_requests', 0);
+    }
+
+    public function test_second_settlement_refunds_duplicate_payment_without_refunding_booking(): void
+    {
+        [, $booking, $firstPayment] = $this->pendingPayment('ORDER-WEBHOOK-PRIMARY');
+        $secondPayment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => $booking->total_price,
+            'status' => 'pending',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-DUPLICATE',
+        ]);
+
+        $this->mockSuccessfulRefund();
+        Event::fake([BookingConfirmed::class]);
+
+        $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-PRIMARY',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-PRIMARY', '200', '50000.00'),
+        ])->assertOk();
+
+        $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-DUPLICATE',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-DUPLICATE', '200', '50000.00'),
+        ])->assertOk();
+
+        Event::assertDispatchedTimes(BookingConfirmed::class, 1);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'payment_id' => $firstPayment->id,
+        ]);
+        $this->assertSame('success', $firstPayment->fresh()->status);
+        $this->assertSame('refunded', $secondPayment->fresh()->status);
+        $this->assertDatabaseHas('refund_requests', [
+            'booking_id' => $booking->id,
+            'payment_id' => $secondPayment->id,
+            'status' => 'processed',
+            'initiated_by' => 'system',
+            'reason' => 'Pembayaran duplikat untuk booking yang sudah lunas',
+        ]);
+        $this->assertDatabaseMissing('refund_requests', ['payment_id' => $firstPayment->id]);
+    }
+
+    public function test_recovery_of_duplicate_success_payment_refunds_without_changing_booking(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'total_price' => 50000,
+        ]);
+        $primaryPayment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'success',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-PRIMARY-RECOVER',
+            'paid_at' => now(),
+        ]);
+        $booking->update(['payment_id' => $primaryPayment->id]);
+        $duplicatePayment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'success',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-DUPLICATE-RECOVER',
+            'paid_at' => now(),
+        ]);
+
+        $this->mockSuccessfulRefund();
+        Event::fake([BookingConfirmed::class]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-DUPLICATE-RECOVER',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-DUPLICATE-RECOVER', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        Event::assertNotDispatched(BookingConfirmed::class);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'payment_id' => $primaryPayment->id,
+        ]);
+        $this->assertSame('success', $primaryPayment->fresh()->status);
+        $this->assertSame('refunded', $duplicatePayment->fresh()->status);
+        $this->assertDatabaseHas('refund_requests', [
+            'booking_id' => $booking->id,
+            'payment_id' => $duplicatePayment->id,
+            'status' => 'processed',
+            'initiated_by' => 'system',
+            'reason' => 'Pembayaran duplikat untuk booking yang sudah lunas',
+        ]);
+    }
+
     public function test_duplicate_settlement_dispatches_confirmation_only_once(): void
     {
         [, $booking, $payment] = $this->pendingPayment('ORDER-WEBHOOK-7');

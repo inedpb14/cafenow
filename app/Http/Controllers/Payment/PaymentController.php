@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Payment;
 
+use App\Exceptions\PaymentWindowExpiringException;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PaymentResource;
 use App\Models\Booking;
@@ -13,6 +14,7 @@ use App\Services\Booking\BookingService;
 use App\Services\Booking\BookingWizardService;
 use App\Services\Payment\PaymentGateway;
 use App\Services\Payment\RefundService;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -22,6 +24,7 @@ use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
+use Throwable;
 
 class PaymentController extends Controller
 {
@@ -206,7 +209,12 @@ class PaymentController extends Controller
                 ->with('error', 'Pembayaran tidak dapat dilanjutkan karena reservasi sudah tidak aktif atau waktu habis.');
         }
 
-        $url = $this->bookingWizardService->resumePayment($request->user(), $booking);
+        try {
+            $url = $this->bookingWizardService->resumePayment($request->user(), $booking);
+        } catch (PaymentWindowExpiringException) {
+            return redirect()->route('customer.bookings.detail', $booking)
+                ->with('error', 'Waktu pembayaran hampir habis (< 2 menit). Silakan tunggu hingga kedaluwarsa untuk membuat booking baru.');
+        }
 
         if ($url === null) {
             return redirect()->route('customer.bookings.detail', $booking)
@@ -326,6 +334,7 @@ class PaymentController extends Controller
         string $fraudStatus,
     ): JsonResponse {
         $metadata = $this->metadataFor($payload);
+        $paidAt = $this->paymentTime($payload);
 
         if ($payment->status === 'refunded') {
             return $this->successResponse();
@@ -346,7 +355,7 @@ class PaymentController extends Controller
 
             if ($this->isSuccessNotification($statusCode, $transactionStatus, $fraudStatus)) {
                 $payment->update($metadata);
-                $this->recoverSuccess($payment);
+                $this->recoverSuccess($payment, $paidAt);
             }
 
             return $this->successResponse();
@@ -359,7 +368,7 @@ class PaymentController extends Controller
                 'paid_at' => $payment->paid_at ?? now(),
             ]);
 
-            $this->applySuccess($payment);
+            $this->applySuccess($payment, $paidAt);
 
             return $this->successResponse();
         }
@@ -375,27 +384,12 @@ class PaymentController extends Controller
         return $this->successResponse();
     }
 
-    private function applySuccess(Payment $payment): void
+    private function applySuccess(Payment $payment, CarbonImmutable $paidAt): void
     {
         $payable = $payment->payable;
 
         if ($payable instanceof Booking) {
-            $payable = $this->lockBooking($payable);
-
-            if (in_array($payable->status, ['pending', 'confirmed'], true)) {
-                if ($payable->payment_id === null && $payable->payment_status === 'unpaid') {
-                    $payable->update(['payment_id' => $payment->id]);
-                }
-
-                $this->bookingService->confirmPayment($payable);
-
-                return;
-            }
-
-            if (in_array($payable->status, ['cancelled', 'completed'], true)) {
-                $this->ensureLateRefund($payment, $payable);
-                $this->logLateSettlement($payment, $payable);
-            }
+            $this->settleBooking($payment, $payable, $paidAt);
 
             return;
         }
@@ -408,7 +402,7 @@ class PaymentController extends Controller
         }
     }
 
-    private function recoverSuccess(Payment $payment): void
+    private function recoverSuccess(Payment $payment, CarbonImmutable $paidAt): void
     {
         $payable = $payment->payable;
 
@@ -416,26 +410,74 @@ class PaymentController extends Controller
             return;
         }
 
-        $payable = $this->lockBooking($payable);
+        $this->settleBooking($payment, $payable, $paidAt);
+    }
 
-        if ($payable->payment_status === 'paid') {
+    private function settleBooking(Payment $payment, Booking $booking, CarbonImmutable $paidAt): void
+    {
+        $booking = $this->lockBooking($booking);
+
+        if (in_array($booking->status, ['cancelled', 'completed'], true)) {
+            $this->ensureRefund($payment, $booking, 'Pembayaran diterima setelah booking tidak aktif');
+            $this->logLateSettlement($payment, $booking);
+
             return;
         }
 
-        if (in_array($payable->status, ['pending', 'confirmed'], true)) {
-            if ($payable->payment_id === null && $payable->payment_status === 'unpaid') {
-                $payable->update(['payment_id' => $payment->id]);
+        if (! in_array($booking->status, ['pending', 'confirmed'], true)) {
+            return;
+        }
+
+        if ($booking->payment_status === 'paid') {
+            if ($booking->payment_id !== null && $booking->payment_id !== $payment->id) {
+                $this->ensureRefund($payment, $booking, 'Pembayaran duplikat untuk booking yang sudah lunas');
+                $this->logDuplicateSettlement($payment, $booking);
             }
 
-            $this->bookingService->confirmPayment($payable);
+            return;
+        }
+
+        if ($this->isPaymentLate($booking, $paidAt)) {
+            $this->ensureRefund($payment, $booking, 'Pembayaran diterima setelah booking tidak aktif');
+            $this->logLateSettlement($payment, $booking);
 
             return;
         }
 
-        if (in_array($payable->status, ['cancelled', 'completed'], true)) {
-            $this->ensureLateRefund($payment, $payable);
-            $this->logLateSettlement($payment, $payable);
+        if ($booking->payment_id === null && $booking->payment_status === 'unpaid') {
+            $booking->update(['payment_id' => $payment->id]);
         }
+
+        $this->bookingService->confirmPayment($booking);
+    }
+
+    private function isPaymentLate(Booking $booking, CarbonImmutable $paidAt): bool
+    {
+        return $booking->lock_expires_at !== null && $paidAt->greaterThan($booking->lock_expires_at);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function paymentTime(array $payload): CarbonImmutable
+    {
+        foreach (['settlement_time', 'transaction_time'] as $key) {
+            $value = $payload[$key] ?? null;
+
+            if (! is_string($value) || $value === '') {
+                continue;
+            }
+
+            try {
+                // Midtrans sends settlement_time/transaction_time in GMT+7.
+                return CarbonImmutable::parse($value, 'Asia/Jakarta');
+            } catch (Throwable) {
+                // Try the next field.
+            }
+        }
+
+        // shortcut: fallback to now() when Midtrans omits both time fields; add a clock-drift tolerance only if proven necessary.
+        return CarbonImmutable::now();
     }
 
     private function lockBooking(Booking $booking): Booking
@@ -443,14 +485,15 @@ class PaymentController extends Controller
         return Booking::whereKey($booking->id)->lockForUpdate()->firstOrFail();
     }
 
-    private function ensureLateRefund(Payment $payment, Booking $booking): void
+    private function ensureRefund(Payment $payment, Booking $booking, string $reason): void
     {
-        $refund = $this->refundService->ensureSystemRequest($payment, $booking);
+        $refund = $this->refundService->ensureSystemRequest($payment, $booking, $reason);
 
-        Log::info('Midtrans late settlement refund request ensured', [
+        Log::info('Midtrans refund request ensured', [
             'booking_id' => $booking->id,
             'refund_id' => $refund->id,
             'payment_id' => $payment->id,
+            'reason' => $reason,
         ]);
     }
 
@@ -460,6 +503,16 @@ class PaymentController extends Controller
             'order_id' => $payment->midtrans_order_id,
             'payment_id' => $payment->id,
             'booking_id' => $booking->id,
+        ]);
+    }
+
+    private function logDuplicateSettlement(Payment $payment, Booking $booking): void
+    {
+        Log::critical('Midtrans duplicate settlement', [
+            'order_id' => $payment->midtrans_order_id,
+            'payment_id' => $payment->id,
+            'booking_id' => $booking->id,
+            'primary_payment_id' => $booking->payment_id,
         ]);
     }
 

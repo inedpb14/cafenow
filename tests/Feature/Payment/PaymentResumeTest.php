@@ -10,7 +10,10 @@ use App\Models\Cafe;
 use App\Models\Payment;
 use App\Models\Table;
 use App\Models\User;
+use App\Services\Payment\PaymentGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Mockery;
+use Mockery\MockInterface;
 use Tests\TestCase;
 
 final class PaymentResumeTest extends TestCase
@@ -110,6 +113,72 @@ final class PaymentResumeTest extends TestCase
         $this->assertStringContainsString('/payments/', $response->headers->get('Location'));
         $payment = Payment::where('payable_id', $this->booking->id)->firstOrFail();
         $this->assertSame('pending', $payment->status);
+    }
+
+    public function test_resume_with_less_than_two_minutes_left_rejects_with_specific_message(): void
+    {
+        $this->booking->update(['lock_expires_at' => now()->addMinute()]);
+
+        $this->actingAs($this->customer);
+
+        $response = $this->post(route('payments.resume', $this->booking));
+
+        $response->assertRedirect(route('customer.bookings.detail', $this->booking->id));
+        $response->assertSessionHas(
+            'error',
+            'Waktu pembayaran hampir habis (< 2 menit). Silakan tunggu hingga kedaluwarsa untuk membuat booking baru.',
+        );
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_resume_with_active_snap_link_ignores_two_minute_window(): void
+    {
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $this->booking->id,
+            'amount' => $this->booking->total_price,
+            'status' => 'pending',
+            'midtrans_order_id' => 'ORDER-NEAR-EXPIRY',
+            'snap_redirect_url' => '/payments/ORDER-NEAR-EXPIRY/simulate',
+        ]);
+        $this->booking->update(['lock_expires_at' => now()->addMinute()]);
+
+        $this->actingAs($this->customer);
+
+        $response = $this->post(route('payments.resume', $this->booking));
+
+        $response->assertRedirect('/payments/ORDER-NEAR-EXPIRY/simulate');
+        $this->assertDatabaseCount('payments', 1);
+        $this->assertDatabaseHas('payments', ['id' => $payment->id, 'status' => 'pending']);
+    }
+
+    public function test_resume_passes_remaining_lock_minutes_to_snap(): void
+    {
+        $captured = null;
+
+        $this->mock(PaymentGateway::class, function (MockInterface $mock) use (&$captured): void {
+            $mock->shouldReceive('createTransaction')
+                ->once()
+                ->with(Mockery::on(function (array $params) use (&$captured): bool {
+                    $captured = $params;
+
+                    return isset($params['expiry_minutes']) && is_int($params['expiry_minutes']);
+                }))
+                ->andReturn([
+                    'token' => 'test-token',
+                    'redirect_url' => 'https://snap.example/redirect',
+                ]);
+        });
+
+        $this->booking->update(['lock_expires_at' => now()->addMinutes(7)]);
+
+        $this->actingAs($this->customer);
+
+        $response = $this->post(route('payments.resume', $this->booking));
+
+        $response->assertRedirect('https://snap.example/redirect');
+        $this->assertIsArray($captured);
+        $this->assertSame(7, $captured['expiry_minutes']);
     }
 
     public function test_resume_paid_booking_redirects_to_detail_without_new_payment(): void

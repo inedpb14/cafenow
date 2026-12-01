@@ -129,13 +129,14 @@ readonly class MidtransService implements PaymentGateway
     protected function snapPayload(array $params): array
     {
         $amount = (int) round((float) ($params['amount'] ?? 0));
+        $expiryMinutes = max(1, (int) ($params['expiry_minutes'] ?? 15));
         $payload = [
             'transaction_details' => [
                 'order_id' => (string) ($params['order_id'] ?? ''),
                 'gross_amount' => $amount,
             ],
             'expiry' => [
-                'duration' => 15,
+                'duration' => $expiryMinutes,
                 'unit' => 'minutes',
             ],
             'callbacks' => [

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Booking;
 
 use App\Enums\PayableType;
+use App\Exceptions\PaymentWindowExpiringException;
 use App\Models\Booking;
 use App\Models\Cafe;
 use App\Models\MenuItem;
@@ -154,11 +155,37 @@ readonly class BookingWizardService
             return $payment->snap_redirect_url;
         }
 
+        $remainingSeconds = $this->remainingLockSeconds($booking);
+
+        if ($remainingSeconds !== null && $remainingSeconds < 120) {
+            throw new PaymentWindowExpiringException;
+        }
+
         if ($payment !== null) {
             $payment->delete();
         }
 
         return $this->initiatePayment($customer, $booking);
+    }
+
+    private function remainingLockSeconds(Booking $booking): ?int
+    {
+        if ($booking->lock_expires_at === null) {
+            return null;
+        }
+
+        return (int) floor(now()->diffInSeconds($booking->lock_expires_at, false));
+    }
+
+    private function snapExpiryMinutes(Booking $booking): int
+    {
+        $remainingSeconds = $this->remainingLockSeconds($booking);
+
+        if ($remainingSeconds === null) {
+            return 15;
+        }
+
+        return max(1, (int) ceil($remainingSeconds / 60));
     }
 
     private function initiatePayment(User $customer, Booking $booking): ?string
@@ -178,6 +205,7 @@ readonly class BookingWizardService
             $response = $this->paymentGateway->createTransaction([
                 'order_id' => $orderId,
                 'amount' => $amount,
+                'expiry_minutes' => $this->snapExpiryMinutes($booking),
                 'customer' => [
                     'first_name' => $customer->name,
                     'email' => $customer->email,

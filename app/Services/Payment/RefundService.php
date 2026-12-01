@@ -66,9 +66,9 @@ final class RefundService
         });
     }
 
-    public function ensureSystemRequest(Payment $payment, Booking $booking): RefundRequest
+    public function ensureSystemRequest(Payment $payment, Booking $booking, ?string $reason = null): RefundRequest
     {
-        return DB::transaction(function () use ($payment, $booking): RefundRequest {
+        return DB::transaction(function () use ($payment, $booking, $reason): RefundRequest {
             $lockedPayment = Payment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
             $refund = RefundRequest::where('payment_id', $lockedPayment->id)->lockForUpdate()->first();
 
@@ -97,7 +97,7 @@ final class RefundService
                 'payment_id' => $lockedPayment->id,
                 'customer_id' => $booking->customer_id,
                 'amount' => $lockedPayment->amount,
-                'reason' => 'Pembayaran diterima setelah booking tidak aktif',
+                'reason' => $reason ?? 'Pembayaran diterima setelah booking tidak aktif',
                 'status' => RefundRequestStatus::Pending->value,
                 'initiated_by' => InitiatedBy::System->value,
                 'admin_notes' => null,
