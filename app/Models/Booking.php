@@ -32,7 +32,7 @@ use Illuminate\Support\Carbon;
  * @property string $commission
  * @property string $cafe_receives
  * @property string $payment_status
- * @property string|null $payment_id
+ * @property int|null $payment_id
  * @property string $booking_reference
  * @property Carbon|null $lock_expires_at
  * @property Carbon|null $check_in_time
@@ -48,8 +48,10 @@ use Illuminate\Support\Carbon;
  * @property-read User $customer
  * @property-read BookingRule|null $bookingRule
  * @property-read Payment|null $payment
+ * @property-read Collection<int, Payment> $payments
  * @property-read Collection<int, MenuOrder> $menuOrders
  * @property-read RefundRequest|null $refundRequest
+ * @property-read Collection<int, RefundRequest> $refundRequests
  */
 class Booking extends Model
 {
@@ -74,6 +76,7 @@ class Booking extends Model
             'end_time' => 'datetime:H:i',
             'duration_minutes' => 'integer',
             'guest_count' => 'integer',
+            'payment_id' => 'integer',
             'table_price' => 'decimal:2',
             'menu_subtotal' => 'decimal:2',
             'total_price' => 'decimal:2',
@@ -141,6 +144,15 @@ class Booking extends Model
     }
 
     /**
+     * @return HasMany<Payment, $this>
+     */
+    public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class, 'payable_id')
+            ->where('payable_type', PayableType::Booking->value);
+    }
+
+    /**
      * @return HasMany<MenuOrder, $this>
      */
     public function menuOrders(): HasMany
@@ -153,6 +165,14 @@ class Booking extends Model
      */
     public function refundRequest(): HasOne
     {
-        return $this->hasOne(RefundRequest::class);
+        return $this->hasOne(RefundRequest::class)->latestOfMany();
+    }
+
+    /**
+     * @return HasMany<RefundRequest, $this>
+     */
+    public function refundRequests(): HasMany
+    {
+        return $this->hasMany(RefundRequest::class);
     }
 }

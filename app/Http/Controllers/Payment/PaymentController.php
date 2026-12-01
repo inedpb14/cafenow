@@ -4,17 +4,15 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Payment;
 
-use App\Enums\InitiatedBy;
-use App\Enums\RefundRequestStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PaymentResource;
 use App\Models\Booking;
 use App\Models\MenuOrder;
 use App\Models\Payment;
-use App\Models\RefundRequest;
 use App\Services\Booking\BookingService;
 use App\Services\Booking\BookingWizardService;
 use App\Services\Payment\PaymentGateway;
+use App\Services\Payment\RefundService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -31,6 +29,7 @@ class PaymentController extends Controller
         private readonly PaymentGateway $paymentGateway,
         private readonly BookingService $bookingService,
         private readonly BookingWizardService $bookingWizardService,
+        private readonly RefundService $refundService,
     ) {}
 
     public function status(Request $request, Payment $payment): JsonResponse
@@ -286,7 +285,7 @@ class PaymentController extends Controller
             ], 401);
         }
 
-        return DB::transaction(function () use ($orderId, $grossAmount, $statusCode, $transactionStatus, $fraudStatus, $payload): JsonResponse {
+        $response = DB::transaction(function () use ($orderId, $grossAmount, $statusCode, $transactionStatus, $fraudStatus, $payload): JsonResponse {
             $payment = Payment::where('midtrans_order_id', $orderId)->lockForUpdate()->first();
 
             if ($payment === null) {
@@ -306,6 +305,14 @@ class PaymentController extends Controller
 
             return $this->processNotification($payment, $payload, $statusCode, $transactionStatus, $fraudStatus);
         });
+
+        $payment = Payment::where('midtrans_order_id', $orderId)->first();
+
+        if ($payment !== null) {
+            $this->refundService->processPendingSystemRefund($payment);
+        }
+
+        return $response;
     }
 
     /**
@@ -327,6 +334,12 @@ class PaymentController extends Controller
         if ($payment->status === 'success') {
             if ($transactionStatus === 'refund') {
                 $payment->update([...$metadata, 'status' => 'refunded']);
+
+                $gatewayRefundId = $payload['refund_chargeback_id'] ?? $payload['transaction_id'] ?? null;
+                $this->refundService->markProcessedByWebhook(
+                    $payment,
+                    is_scalar($gatewayRefundId) && (string) $gatewayRefundId !== '' ? (string) $gatewayRefundId : null,
+                );
 
                 return $this->successResponse();
             }
@@ -370,6 +383,10 @@ class PaymentController extends Controller
             $payable = $this->lockBooking($payable);
 
             if (in_array($payable->status, ['pending', 'confirmed'], true)) {
+                if ($payable->payment_id === null && $payable->payment_status === 'unpaid') {
+                    $payable->update(['payment_id' => $payment->id]);
+                }
+
                 $this->bookingService->confirmPayment($payable);
 
                 return;
@@ -406,6 +423,10 @@ class PaymentController extends Controller
         }
 
         if (in_array($payable->status, ['pending', 'confirmed'], true)) {
+            if ($payable->payment_id === null && $payable->payment_status === 'unpaid') {
+                $payable->update(['payment_id' => $payment->id]);
+            }
+
             $this->bookingService->confirmPayment($payable);
 
             return;
@@ -424,22 +445,12 @@ class PaymentController extends Controller
 
     private function ensureLateRefund(Payment $payment, Booking $booking): void
     {
-        $refund = RefundRequest::firstOrCreate(
-            [
-                'booking_id' => $booking->id,
-                'status' => RefundRequestStatus::Pending->value,
-            ],
-            [
-                'customer_id' => $booking->customer_id,
-                'amount' => $payment->amount,
-                'reason' => 'Pembayaran diterima setelah booking tidak aktif',
-                'initiated_by' => InitiatedBy::System->value,
-            ],
-        );
+        $refund = $this->refundService->ensureSystemRequest($payment, $booking);
 
         Log::info('Midtrans late settlement refund request ensured', [
             'booking_id' => $booking->id,
             'refund_id' => $refund->id,
+            'payment_id' => $payment->id,
         ]);
     }
 

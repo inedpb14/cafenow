@@ -8,9 +8,12 @@ use App\Models\AdminAuditLog;
 use App\Models\Booking;
 use App\Models\Cafe;
 use App\Models\CommissionRule;
+use App\Models\Payment;
 use App\Models\RefundRequest;
 use App\Models\User;
+use App\Services\Payment\PaymentGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Mockery\MockInterface;
 use Tests\TestCase;
 
 final class AdminAuditLoggingTest extends TestCase
@@ -44,14 +47,31 @@ final class AdminAuditLoggingTest extends TestCase
 
     public function test_process_refund_logs_audit(): void
     {
-        $booking = Booking::factory()->create();
+        $booking = Booking::factory()->create(['payment_status' => 'paid']);
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'success',
+            'midtrans_order_id' => 'ORDER-AUDIT-REFUND-1',
+        ]);
+        $booking->forceFill(['payment_id' => $payment->id])->save();
         $refund = RefundRequest::create([
             'booking_id' => $booking->id,
+            'payment_id' => $payment->id,
             'customer_id' => $booking->customer_id,
             'amount' => 50000,
             'status' => 'pending',
-            'initiated_by' => $booking->customer_id,
+            'initiated_by' => 'customer',
         ]);
+
+        $this->mock(PaymentGateway::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('status')->once()->andReturn(['refunds' => []]);
+            $mock->shouldReceive('refund')->once()->andReturn([
+                'status_code' => '200',
+                'transaction_status' => 'refund',
+            ]);
+        });
 
         $this->actingAs($this->admin)
             ->postJson("/api/admin/refunds/{$refund->id}/process", ['admin_notes' => 'OK'])
@@ -62,7 +82,7 @@ final class AdminAuditLoggingTest extends TestCase
             'refund_request',
             $refund->id,
             ['status' => 'pending'],
-            ['status' => 'completed', 'admin_notes' => 'OK'],
+            ['status' => 'processed', 'admin_notes' => 'OK'],
         );
     }
 

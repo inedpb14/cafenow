@@ -1,14 +1,20 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Admin;
 
 use App\Enums\AdminAction;
+use App\Exceptions\PaymentFailedException;
+use App\Exceptions\RefundConflictException;
 use App\Http\Controllers\Controller;
+use App\Http\Resources\RefundRequestResource;
 use App\Models\RefundRequest;
+use App\Services\Payment\RefundService;
 use App\Traits\LogsAdminActions;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
-use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 
 class AdminRefundController extends Controller
 {
@@ -36,15 +42,41 @@ class AdminRefundController extends Controller
         return response()->json(['success' => true, 'data' => $refund->load('booking', 'customer')]);
     }
 
-    public function process(Request $request, RefundRequest $refund): JsonResponse
+    public function process(Request $request, RefundRequest $refund, RefundService $refundService): JsonResponse
     {
-        $before = ['status' => $refund->status];
-        $notes = $request->string('admin_notes');
-
-        $refund->update([
-            'status' => 'completed',
-            'admin_notes' => $notes,
+        $validated = $request->validate([
+            'admin_notes' => ['nullable', 'string', 'max:1000'],
+            'transfer_proof' => ['nullable', 'string', 'max:2048'],
         ]);
+
+        $notes = isset($validated['admin_notes']) ? (string) $validated['admin_notes'] : null;
+        $proof = isset($validated['transfer_proof']) && $validated['transfer_proof'] !== ''
+            ? (string) $validated['transfer_proof']
+            : null;
+        $before = ['status' => $refund->status];
+
+        try {
+            $refund = $refundService->process($refund, $request->user()?->id, $notes, $proof);
+        } catch (RefundConflictException $exception) {
+            return $this->conflict($exception);
+        } catch (PaymentFailedException $exception) {
+            if ($exception->manualRefundAllowed) {
+                return response()->json([
+                    'success' => false,
+                    'data' => null,
+                    'error' => [
+                        'code' => 'REFUND_MANUAL_REQUIRED',
+                        'message' => 'Refund API tidak mendukung channel ini. Gunakan bukti transfer manual.',
+                    ],
+                ], 409);
+            }
+
+            return response()->json([
+                'success' => false,
+                'data' => null,
+                'error' => ['code' => 'REFUND_FAILED', 'message' => 'Gagal memproses refund. Silakan coba lagi.'],
+            ], 502);
+        }
 
         $this->logAdminAction(
             $request,
@@ -52,21 +84,30 @@ class AdminRefundController extends Controller
             'refund_request',
             $refund->id,
             $before,
-            ['status' => 'completed', 'admin_notes' => $notes],
+            ['status' => $refund->status, 'admin_notes' => $notes],
         );
 
-        return response()->json(['success' => true, 'message' => 'Refund processed']);
+        return response()->json([
+            'success' => true,
+            'data' => new RefundRequestResource($refund->fresh()),
+            'message' => $refund->status === 'processed' ? 'Refund processed' : 'Refund sedang diproses',
+        ]);
     }
 
-    public function reject(Request $request, RefundRequest $refund): JsonResponse
+    public function reject(Request $request, RefundRequest $refund, RefundService $refundService): JsonResponse
     {
-        $before = ['status' => $refund->status];
-        $reason = $request->string('reason');
-
-        $refund->update([
-            'status' => 'rejected',
-            'admin_notes' => $reason,
+        $validated = $request->validate([
+            'reason' => ['nullable', 'string', 'max:1000'],
         ]);
+
+        $reason = isset($validated['reason']) ? (string) $validated['reason'] : null;
+        $before = ['status' => $refund->status];
+
+        try {
+            $refund = $refundService->reject($refund, $request->user()?->id, $reason);
+        } catch (RefundConflictException $exception) {
+            return $this->conflict($exception);
+        }
 
         $this->logAdminAction(
             $request,
@@ -74,17 +115,26 @@ class AdminRefundController extends Controller
             'refund_request',
             $refund->id,
             $before,
-            ['status' => 'rejected', 'admin_notes' => $reason],
+            ['status' => $refund->status, 'admin_notes' => $reason],
         );
 
         return response()->json(['success' => true, 'message' => 'Refund rejected']);
     }
 
+    private function conflict(RefundConflictException $exception): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'data' => null,
+            'error' => ['code' => 'CONFLICT', 'message' => $exception->getMessage()],
+        ], 409);
+    }
+
     /**
-     * @param \Illuminate\Contracts\Pagination\LengthAwarePaginator<int, mixed> $paginated
+     * @param  LengthAwarePaginator<int, mixed>  $paginated
      * @return array{total: int, per_page: int, current_page: int, last_page: int}
      */
-    private function paginationMeta(\Illuminate\Contracts\Pagination\LengthAwarePaginator $paginated): array
+    private function paginationMeta(LengthAwarePaginator $paginated): array
     {
         return [
             'total' => $paginated->total(),

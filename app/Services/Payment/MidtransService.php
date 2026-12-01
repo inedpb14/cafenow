@@ -72,19 +72,30 @@ readonly class MidtransService implements PaymentGateway
     /**
      * @return array<string, mixed>
      */
-    public function refund(string $orderId, float $amount): array
+    public function refund(string $orderId, float $amount, ?string $refundKey = null): array
     {
         $this->configureSdk();
 
         try {
-            $response = $this->requestRefund($orderId, (int) round($amount));
+            $response = $this->requestRefund($orderId, (int) round($amount), $refundKey);
         } catch (\Exception $exception) {
             Log::error('Midtrans refund failed', [
                 'order_id' => $orderId,
                 'error' => $exception->getMessage(),
             ]);
 
-            throw new PaymentFailedException('Gagal memproses refund');
+            $code = (int) $exception->getCode();
+            $gatewayStatus = $code >= 400 && $code < 600 ? $code : null;
+            // shortcut: 4xx "not supported" dideteksi dari pesan SDK; upgrade ke peta error gateway bila wording berubah.
+            $manualRefundAllowed = $gatewayStatus !== null
+                && $gatewayStatus < 500
+                && preg_match('/not\s+support|unsupported|not\s+allowed|not\s+available|not\s+enabled|not\s+eligible|not\s+permitted|tidak\s+mendukung/i', $exception->getMessage()) === 1;
+
+            throw new PaymentFailedException(
+                'Gagal memproses refund',
+                $gatewayStatus,
+                $manualRefundAllowed,
+            );
         }
 
         return (array) $response;
@@ -149,9 +160,15 @@ readonly class MidtransService implements PaymentGateway
         return $payload;
     }
 
-    protected function requestRefund(string $orderId, int $amount): mixed
+    protected function requestRefund(string $orderId, int $amount, ?string $refundKey = null): mixed
     {
-        return Transaction::refund($orderId, ['amount' => $amount]);
+        $params = ['amount' => $amount];
+
+        if ($refundKey !== null) {
+            $params['refund_key'] = $refundKey;
+        }
+
+        return Transaction::refund($orderId, $params);
     }
 
     protected function requestStatus(string $orderId): mixed

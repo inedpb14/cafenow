@@ -24,7 +24,7 @@ interface PaymentGateway
     /**
      * @return array<string, mixed>
      */
-    public function refund(string $orderId, float $amount): array;
+    public function refund(string $orderId, float $amount, ?string $refundKey = null): array;
 
     /**
      * @return array<string, mixed>

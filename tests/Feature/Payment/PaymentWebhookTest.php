@@ -7,10 +7,13 @@ namespace Tests\Feature\Payment;
 use App\Events\BookingConfirmed;
 use App\Models\Booking;
 use App\Models\Payment;
+use App\Models\RefundRequest;
 use App\Models\User;
+use App\Services\Payment\PaymentGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
+use Mockery\MockInterface;
 use Tests\TestCase;
 
 final class PaymentWebhookTest extends TestCase
@@ -36,6 +39,19 @@ final class PaymentWebhookTest extends TestCase
     private function makeSignature(string $orderId, string $statusCode, string $grossAmount): string
     {
         return hash('sha512', $orderId.$statusCode.$grossAmount.self::SIGNATURE_SECRET_KEY);
+    }
+
+    private function mockSuccessfulRefund(): void
+    {
+        $this->mock(PaymentGateway::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('verifySignature')->andReturn(true);
+            $mock->shouldReceive('isDummyMode')->andReturn(false);
+            $mock->shouldReceive('status')->once()->andReturn(['refunds' => []]);
+            $mock->shouldReceive('refund')->once()->andReturn([
+                'status_code' => '200',
+                'transaction_status' => 'refund',
+            ]);
+        });
     }
 
     /**
@@ -86,6 +102,7 @@ final class PaymentWebhookTest extends TestCase
             'id' => $booking->id,
             'status' => 'confirmed',
             'payment_status' => 'paid',
+            'payment_id' => $payment->id,
         ]);
     }
 
@@ -199,6 +216,51 @@ final class PaymentWebhookTest extends TestCase
         ]);
     }
 
+    public function test_refund_webhook_marks_pending_refund_request_processed(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'total_price' => 50000,
+        ]);
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'success',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-REFUND-1',
+        ]);
+        $refund = RefundRequest::create([
+            'booking_id' => $booking->id,
+            'payment_id' => $payment->id,
+            'customer_id' => $customer->id,
+            'amount' => 50000,
+            'status' => 'pending',
+            'initiated_by' => 'customer',
+            'gateway_refund_id' => 'RB-WEBHOOK-1',
+            'refund_requested_at' => now(),
+        ]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-REFUND-1',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'refund',
+            'refund_key' => 'refund-'.$refund->id,
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-REFUND-1', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        $this->assertDatabaseHas('refund_requests', [
+            'id' => $refund->id,
+            'status' => 'processed',
+            'gateway_refund_id' => 'RB-WEBHOOK-1',
+        ]);
+        $this->assertNotNull($refund->fresh()->processed_at);
+    }
+
     public function test_amount_mismatch_is_logged_and_changes_nothing(): void
     {
         [, $booking, $payment] = $this->pendingPayment();
@@ -282,6 +344,7 @@ final class PaymentWebhookTest extends TestCase
             'midtrans_order_id' => 'ORDER-WEBHOOK-4',
         ]);
 
+        $this->mockSuccessfulRefund();
         Event::fake([BookingConfirmed::class]);
 
         $response = $this->postJson('/api/payments/webhook', [
@@ -294,7 +357,7 @@ final class PaymentWebhookTest extends TestCase
 
         $response->assertOk();
         Event::assertNotDispatched(BookingConfirmed::class);
-        $this->assertSame('success', $payment->fresh()->status);
+        $this->assertSame('refunded', $payment->fresh()->status);
         $this->assertDatabaseHas('bookings', [
             'id' => $booking->id,
             'status' => 'cancelled',
@@ -302,9 +365,55 @@ final class PaymentWebhookTest extends TestCase
         ]);
         $this->assertDatabaseHas('refund_requests', [
             'booking_id' => $booking->id,
+            'payment_id' => $payment->id,
+            'status' => 'processed',
+            'initiated_by' => 'system',
+        ]);
+    }
+
+    public function test_late_settlement_adopts_legacy_refund_without_payment_id(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'cancelled',
+            'payment_status' => 'unpaid',
+            'total_price' => 50000,
+        ]);
+        $payment = Payment::create([
+            'payable_type' => 'booking',
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'pending',
+            'midtrans_order_id' => 'ORDER-WEBHOOK-LEGACY',
+        ]);
+        $legacy = RefundRequest::create([
+            'booking_id' => $booking->id,
+            'customer_id' => $customer->id,
+            'amount' => 50000,
             'status' => 'pending',
             'initiated_by' => 'system',
         ]);
+
+        $this->mockSuccessfulRefund();
+        Event::fake([BookingConfirmed::class]);
+
+        $response = $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-LEGACY',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-LEGACY', '200', '50000.00'),
+        ]);
+
+        $response->assertOk();
+        $this->assertSame(1, RefundRequest::where('booking_id', $booking->id)->count());
+        $this->assertDatabaseHas('refund_requests', [
+            'id' => $legacy->id,
+            'payment_id' => $payment->id,
+            'status' => 'processed',
+        ]);
+        $this->assertSame('refunded', $payment->fresh()->status);
     }
 
     public function test_recovery_confirms_pending_booking_when_payment_is_already_success(): void
@@ -340,6 +449,7 @@ final class PaymentWebhookTest extends TestCase
             'id' => $booking->id,
             'status' => 'confirmed',
             'payment_status' => 'paid',
+            'payment_id' => $payment->id,
         ]);
         $this->assertSame('success', $payment->fresh()->status);
     }
@@ -361,6 +471,7 @@ final class PaymentWebhookTest extends TestCase
             'midtrans_order_id' => 'ORDER-WEBHOOK-6',
         ]);
 
+        $this->mockSuccessfulRefund();
         Event::fake([BookingConfirmed::class]);
 
         $response = $this->postJson('/api/payments/webhook', [
@@ -380,9 +491,11 @@ final class PaymentWebhookTest extends TestCase
         ]);
         $this->assertDatabaseHas('refund_requests', [
             'booking_id' => $booking->id,
-            'status' => 'pending',
+            'payment_id' => $payment->id,
+            'status' => 'processed',
             'initiated_by' => 'system',
         ]);
+        $this->assertSame('refunded', $payment->fresh()->status);
     }
 
     public function test_duplicate_settlement_dispatches_confirmation_only_once(): void

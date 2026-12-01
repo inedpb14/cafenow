@@ -99,6 +99,7 @@ export default function RefundQueue({ auth }: RefundQueueProps) {
 
   const statusBadgeVariant = (s: string) => {
     switch (s) {
+      case 'processed':
       case 'completed':
         return 'success';
       case 'rejected':
@@ -115,7 +116,8 @@ export default function RefundQueue({ auth }: RefundQueueProps) {
   const statuses = [
     { value: 'pending', label: 'Pending' },
     { value: 'in_progress', label: 'Proses' },
-    { value: 'completed', label: 'Selesai' },
+    { value: 'processed', label: 'Selesai' },
+    { value: 'completed', label: 'Selesai (lama)' },
     { value: 'rejected', label: 'Ditolak' },
   ];
 

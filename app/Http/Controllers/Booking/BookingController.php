@@ -8,6 +8,7 @@ use App\Events\BookingCheckIn;
 use App\Events\BookingExtended;
 use App\Exceptions\BookingTimeWindowException;
 use App\Exceptions\CafeNotActiveException;
+use App\Exceptions\RefundConflictException;
 use App\Exceptions\SlotNotAvailableException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Booking\CancelBookingRequest;
@@ -18,11 +19,11 @@ use App\Http\Resources\BookingResource;
 use App\Http\Resources\RefundRequestResource;
 use App\Models\Booking;
 use App\Models\Cafe;
-use App\Models\RefundRequest;
 use App\Models\Table;
 use App\Services\Booking\AvailabilityService;
 use App\Services\Booking\BookingService;
 use App\Services\Booking\BookingWizardService;
+use App\Services\Payment\RefundService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -236,7 +237,7 @@ class BookingController extends Controller
         ]);
     }
 
-    public function refundRequest(Request $request, Booking $booking): JsonResponse
+    public function refundRequest(Request $request, Booking $booking, RefundService $refundService): JsonResponse
     {
         if ($booking->customer_id !== $request->user()->id) {
             abort(403);
@@ -250,40 +251,45 @@ class BookingController extends Controller
             ], 422);
         }
 
-        $request->validate([
+        $payment = $booking->payment;
+
+        if ($payment === null || $payment->status !== 'success') {
+            $payment = $booking->payments()->where('status', 'success')->latest('id')->first();
+        }
+
+        if ($payment === null || $payment->status !== 'success') {
+            return response()->json([
+                'success' => false,
+                'data' => null,
+                'error' => ['code' => 'NO_PAYMENT', 'message' => 'Pembayaran utama tidak ditemukan'],
+            ], 422);
+        }
+
+        $validated = $request->validate([
             'bank_name' => ['required', 'string', 'max:255'],
             'account_number' => ['required', 'string', 'max:50'],
             'account_holder_name' => ['required', 'string', 'max:255'],
             'reason' => ['required', 'string', 'max:1000'],
         ]);
 
-        $existing = RefundRequest::where('booking_id', $booking->id)
-            ->whereIn('status', ['pending'])
-            ->exists();
-
-        if ($existing) {
+        try {
+            $refund = $refundService->requestByCustomer($booking, $payment, $request->user()->id, [
+                'bank_name' => (string) $validated['bank_name'],
+                'account_number' => (string) $validated['account_number'],
+                'account_holder_name' => (string) $validated['account_holder_name'],
+                'reason' => (string) $validated['reason'],
+            ]);
+        } catch (RefundConflictException $exception) {
             return response()->json([
                 'success' => false,
                 'data' => null,
-                'error' => ['code' => 'CONFLICT', 'message' => 'Sudah ada permintaan refund yang pending'],
+                'error' => ['code' => 'CONFLICT', 'message' => $exception->getMessage()],
             ], 409);
         }
-
-        $refund = RefundRequest::create([
-            'booking_id' => $booking->id,
-            'customer_id' => $request->user()->id,
-            'amount' => $booking->total_price,
-            'reason' => $request->string('reason'),
-            'bank_name' => $request->string('bank_name'),
-            'account_number' => $request->string('account_number'),
-            'account_holder_name' => $request->string('account_holder_name'),
-            'status' => 'pending',
-            'initiated_by' => 'customer',
-        ]);
 
         return response()->json([
             'success' => true,
             'data' => new RefundRequestResource($refund),
-        ], 201);
+        ], $refund->wasRecentlyCreated ? 201 : 200);
     }
 }
