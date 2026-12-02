@@ -6,7 +6,6 @@ import { initializeTheme } from '@/hooks/use-appearance';
 import AdminLayout from '@/components/Admin/AdminLayout';
 import OwnerLayout from '@/components/Owner/OwnerLayout';
 import AppLayout from '@/layouts/app-layout';
-import AppHeaderLayout from '@/layouts/app/app-header-layout';
 import AuthLayout from '@/layouts/auth-layout';
 import CustomerLayout from '@/layouts/customer-layout';
 import PublicLayout from '@/layouts/public-layout';

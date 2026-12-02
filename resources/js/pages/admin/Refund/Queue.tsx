@@ -25,11 +25,7 @@ interface Refund {
   updated_at: string;
 }
 
-interface RefundQueueProps {
-  auth: { user: { id: number; name: string; email: string; role: string } };
-}
-
-export default function RefundQueue({ auth }: RefundQueueProps) {
+export default function RefundQueue() {
   const { user } = useAuth();
   const toast = useToast();
 
@@ -52,7 +48,7 @@ export default function RefundQueue({ auth }: RefundQueueProps) {
       const data = await response.json();
       setRefunds(data.data || []);
       setTotalPages(data.pagination?.last_page || 1);
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to fetch refunds');
     } finally {
       setLoading(false);
@@ -75,7 +71,7 @@ export default function RefundQueue({ auth }: RefundQueueProps) {
       setShowProcessModal(false);
       setAdminNotes('');
       fetchRefunds();
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to process refund');
     }
   };
@@ -92,7 +88,7 @@ export default function RefundQueue({ auth }: RefundQueueProps) {
       setShowRejectModal(false);
       setRejectReason('');
       fetchRefunds();
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to reject refund');
     }
   };
