@@ -20,7 +20,7 @@
 ## 🛠️ Tech Stack
 
 ### Backend
-- **Framework**: Laravel 13.x (PHP 8.3+)
+- **Framework**: Laravel 13.x (PHP 8.4+)
 - **Autentikasi & Sesi**: Laravel Fortify & Laravel Sanctum
 - **Real-Time Broadcasting**: Laravel Reverb
 - **Analisis Statis & Code Quality**: Larastan (PHPStan Level 7), Laravel Pint
@@ -32,7 +32,7 @@
 - **Code Quality**: ESLint + Prettier
 
 ### Database & Infrastruktur
-- **Database**: MySQL 8.0+ / SQLite 3
+- **Database**: MySQL 8.0+
 - **Cache & Queue**: Database / Redis
 
 ---
@@ -41,10 +41,10 @@
 
 Sebelum memulai instalasi, pastikan lingkungan pengembangan lokal Anda telah terinstal:
 
-- **PHP** `>= 8.3` (dengan ekstensi: `pdo`, `mbstring`, `openssl`, `bcmath`, `curl`, `json`, `fileinfo`)
+- **PHP** `>= 8.4` (dengan ekstensi: `pdo`, `mbstring`, `openssl`, `bcmath`, `curl`, `json`, `fileinfo`)
 - **Composer** `>= 2.7`
 - **Node.js** `>= 20.x` atau `22.x` dan **npm** / **pnpm**
-- **Database**: MySQL 8.x (atau menggunakan SQLite bawaan)
+- **Database**: MySQL 8.x
 - **Git**
 
 ---
@@ -86,25 +86,16 @@ php artisan key:generate
 
 Buka file `.env` dan sesuaikan koneksi database.
 
-**Opsi A: Menggunakan MySQL (Disarankan untuk production/development penuh)**
+**MySQL**
 ```env
 DB_CONNECTION=mysql
 DB_HOST=127.0.0.1
 DB_PORT=3306
-DB_DATABASE=cafenow_db
+DB_DATABASE=cafe_now
 DB_USERNAME=root
 DB_PASSWORD=
 ```
-*(Pastikan database `cafenow_db` sudah dibuat di MySQL Anda).*
-
-**Opsi B: Menggunakan SQLite (Mudah untuk testing cepat)**
-```env
-DB_CONNECTION=sqlite
-```
-Buat file database kosong jika belum ada:
-```bash
-touch database/database.sqlite
-```
+*(Pastikan database `cafe_now` sudah dibuat di MySQL Anda).*
 
 ### 6. Konfigurasi Environment Tambahan (Opsional)
 

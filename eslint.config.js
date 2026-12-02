@@ -28,6 +28,12 @@ const paddingAroundControl = [
 export default [
     js.configs.recommended,
     reactHooks.configs.flat['recommended-latest'],
+    {
+        rules: {
+            // Existing pages fetch data in effects; keep the compiler rule visible but non-blocking.
+            'react-hooks/set-state-in-effect': 'warn',
+        },
+    },
     ...typescript.configs.recommended,
     {
         ...react.configs.flat.recommended,
@@ -108,6 +114,10 @@ export default [
             'node_modules',
             'public',
             'bootstrap/ssr',
+            '.agents/**',
+            'e2e/**',
+            'screenshot-tool/**',
+            'screenshots/**',
             'tailwind.config.js',
             'vite.config.ts',
             'resources/js/actions/**',

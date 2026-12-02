@@ -27,11 +27,7 @@ interface AdminOption {
   name: string;
 }
 
-interface AuditLogsProps {
-  auth: { user: { id: number; name: string; email: string; role: string } };
-}
-
-export default function AuditLogs({ auth }: AuditLogsProps) {
+export default function AuditLogs() {
   const { user } = useAuth();
   const toast = useToast();
 
@@ -81,7 +77,7 @@ export default function AuditLogs({ auth }: AuditLogsProps) {
       const data = await response.json();
       setLogs(data.data || []);
       setTotalPages(data.pagination?.last_page || 1);
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to fetch audit logs');
     } finally {
       setLoading(false);
@@ -93,7 +89,7 @@ export default function AuditLogs({ auth }: AuditLogsProps) {
       const response = await fetch('/api/admin/users?role=admin&per_page=1000');
       const data = await response.json();
       setAdmins(data.data || []);
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to fetch admins');
     }
   };

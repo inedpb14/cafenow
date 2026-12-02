@@ -26,13 +26,7 @@ interface CommissionHistory {
   updated_at: string;
 }
 
-interface CommissionManagementProps {
-  auth: { user: { id: number; name: string; email: string; role: string } };
-}
-
-export default function CommissionManagement({
-  auth,
-}: CommissionManagementProps) {
+export default function CommissionManagement() {
   const { user } = useAuth();
   const toast = useToast();
 
@@ -52,7 +46,7 @@ export default function CommissionManagement({
       const response = await fetch('/api/admin/commissions/rates');
       const data = await response.json();
       setRates(data.data || []);
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to fetch commission rates');
     } finally {
       setLoading(false);
@@ -68,7 +62,7 @@ export default function CommissionManagement({
       const data = await response.json();
       setHistory(data.data || []);
       setHistoryTotalPages(data.pagination?.last_page || 1);
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to fetch commission history');
     } finally {
       setHistoryLoading(false);
@@ -100,7 +94,7 @@ export default function CommissionManagement({
       setEditingType(null);
       setEditingValue('');
       fetchRates();
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to update commission rate');
     }
   };

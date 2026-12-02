@@ -6,10 +6,6 @@ import Button from '@/components/Button';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/Contexts/ToastContext';
 
-interface AnalyticsProps {
-  auth: { user: { id: number; name: string; email: string; role: string } };
-}
-
 interface RevenueData {
   date: string;
   revenue: number;
@@ -29,26 +25,25 @@ interface BookingStatusData {
   cancelled: number;
 }
 
-export default function Analytics({ auth }: AnalyticsProps) {
+const DEFAULT_START_DATE = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+  .toISOString()
+  .split('T')[0];
+const DEFAULT_END_DATE = new Date().toISOString().split('T')[0];
+
+export default function Analytics() {
   const { user } = useAuth();
   const toast = useToast();
 
-  const [startDate, setStartDate] = useState(
-    new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
-  );
-  const [endDate, setEndDate] = useState(
-    new Date().toISOString().split('T')[0]
-  );
+  const [startDate, setStartDate] = useState(DEFAULT_START_DATE);
+  const [endDate, setEndDate] = useState(DEFAULT_END_DATE);
 
   const [revenueData, setRevenueData] = useState<RevenueData[]>([]);
   const [topCafes, setTopCafes] = useState<CafeData[]>([]);
   const [bookingStatus, setBookingStatus] = useState<BookingStatusData | null>(
     null
   );
-  const [loading, setLoading] = useState(false);
 
   const fetchAnalytics = async () => {
-    setLoading(true);
     try {
       const [revRes, cafesRes, statusRes] = await Promise.all([
         fetch(`/api/admin/analytics/revenue?start_date=${startDate}&end_date=${endDate}`),
@@ -68,10 +63,8 @@ export default function Analytics({ auth }: AnalyticsProps) {
       setTopCafes(cafesData.data || []);
       setBookingStatus(statusData.data || null);
       toast.show('success', 'Analytics updated');
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to fetch analytics');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -91,7 +84,7 @@ export default function Analytics({ auth }: AnalyticsProps) {
       a.download = `revenue-${new Date().toISOString().split('T')[0]}.csv`;
       a.click();
       toast.show('success', 'CSV exported successfully');
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to export CSV');
     }
   };

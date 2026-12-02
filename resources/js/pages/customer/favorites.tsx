@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { Heart, MapPin, Star, Coffee, ChevronRight, Trash2 } from 'lucide-react';
+import { Heart, MapPin, Star, ChevronRight } from 'lucide-react';
 
 interface FavoritesProps {
     favorites: any[];

@@ -2,7 +2,7 @@ import OwnerLayout from '@/components/Owner/OwnerLayout';
 import { Head, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Layers, Plus, Inbox, Edit2, Trash2, X, Save, CheckCircle2, AlertCircle, ImageIcon, Upload } from 'lucide-react';
+import { Layers, Plus, Inbox, Edit2, Trash2, X, Save, CheckCircle2, AlertCircle, Upload } from 'lucide-react';
 import { formatRupiahInt, handleRupiahInput, toRawDigits } from '@/lib/rupiah';
 
 interface TableItem {
