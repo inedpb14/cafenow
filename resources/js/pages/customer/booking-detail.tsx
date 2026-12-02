@@ -1,14 +1,10 @@
 import { useState } from 'react';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { 
-    Calendar, 
-    Clock, 
     MapPin, 
     Utensils, 
     CheckCircle2, 
-    XCircle, 
     ArrowLeft, 
-    ShieldCheck, 
     AlertTriangle,
     CreditCard,
     Trash2,

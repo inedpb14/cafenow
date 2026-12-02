@@ -12,7 +12,6 @@ import {
     LogOut, 
     Menu as MenuIcon, 
     X,
-    ChevronLeft,
     ChevronRight,
     PanelLeftClose,
     PanelLeftOpen

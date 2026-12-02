@@ -13,7 +13,6 @@ import {
     AlertTriangle
 } from 'lucide-react';
 import { format } from 'date-fns';
-import { cn } from '@/lib/utils';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
@@ -56,6 +55,14 @@ interface BookingWizardProps {
 
 const FALLBACK_IMAGE = 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=300&q=80';
 
+const ErrorBox = ({ message }: { message: string }) =>
+    message ? (
+        <div className="p-3 bg-red-50 border-2 border-red-400 text-xs text-red-800 flex items-start gap-2">
+            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+            <p className="leading-relaxed font-medium">{message}</p>
+        </div>
+    ) : null;
+
 export default function BookingWizard({ id, cafe, tables, menus }: BookingWizardProps) {
     const [step, setStep] = useState(1);
 
@@ -80,12 +87,6 @@ export default function BookingWizard({ id, cafe, tables, menus }: BookingWizard
     const [bookingSuccess, setBookingSuccess] = useState(false);
     const [bookingReference, setBookingReference] = useState('');
     const [paymentUrl, setPaymentUrl] = useState('');
-
-    useEffect(() => {
-        if (step === 2 && date) {
-            loadSlots();
-        }
-    }, [step, date, guests]);
 
     const loadSlots = async () => {
         setStep2Error('');
@@ -124,6 +125,12 @@ export default function BookingWizard({ id, cafe, tables, menus }: BookingWizard
         }
     };
 
+    useEffect(() => {
+        if (step === 2 && date) {
+            loadSlots();
+        }
+    }, [step, date, guests]);
+
     const tablePrice = selectedTable ? selectedTable.price : 0;
     const menuSubtotal = useMemo(() => {
         return Object.entries(cart).reduce((sum, [menuId, qty]) => {
@@ -138,7 +145,8 @@ export default function BookingWizard({ id, cafe, tables, menus }: BookingWizard
             const current = prev[menuId] || 0;
             const updated = current + delta;
             if (updated <= 0) {
-                const { [menuId]: _, ...rest } = prev;
+                const rest = { ...prev };
+                delete rest[menuId];
                 return rest;
             }
             return { ...prev, [menuId]: updated };
@@ -190,15 +198,6 @@ export default function BookingWizard({ id, cafe, tables, menus }: BookingWizard
     const formatPrice = (amount: number) => {
         return 'Rp ' + (amount || 0).toLocaleString('id-ID');
     };
-
-    const ErrorBox = ({ message }: { message: string }) => (
-        message ? (
-            <div className="p-3 bg-red-50 border-2 border-red-400 text-xs text-red-800 flex items-start gap-2">
-                <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-                <p className="leading-relaxed font-medium">{message}</p>
-            </div>
-        ) : null
-    );
 
     return (
         <>

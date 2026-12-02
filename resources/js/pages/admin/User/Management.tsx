@@ -21,11 +21,7 @@ interface User {
   created_at: string;
 }
 
-interface UserManagementProps {
-  auth: { user: { id: number; name: string; email: string; role: string } };
-}
-
-export default function UserManagement({ auth }: UserManagementProps) {
+export default function UserManagement() {
   const { user } = useAuth();
   const toast = useToast();
 
@@ -60,7 +56,7 @@ export default function UserManagement({ auth }: UserManagementProps) {
       const data = await response.json();
       setUsers(data.data || []);
       setTotalPages(data.pagination?.last_page || 1);
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to fetch users');
     } finally {
       setLoading(false);
@@ -89,7 +85,7 @@ export default function UserManagement({ auth }: UserManagementProps) {
       setShowSuspendModal(false);
       setSuspendReason('');
       fetchUsers();
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to suspend user');
     }
   };
@@ -102,7 +98,7 @@ export default function UserManagement({ auth }: UserManagementProps) {
 
       toast.show('success', 'User unsuspended successfully');
       fetchUsers();
-    } catch (error) {
+    } catch {
       toast.show('error', 'Failed to unsuspend user');
     }
   };

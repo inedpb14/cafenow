@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { Calendar, MapPin, Clock, ChevronRight, Filter, Coffee, AlertCircle } from 'lucide-react';
+import { Calendar, MapPin, Clock, ChevronRight, Coffee } from 'lucide-react';
 
 interface BookingsProps {
     bookings: {

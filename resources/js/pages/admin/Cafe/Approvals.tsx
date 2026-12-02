@@ -16,11 +16,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/Contexts/ToastContext';
 import { STATUS_FILTERS, statusBadgeClass, type CafeApproval } from '@/lib/cafe-approval';
 
-interface CafeApprovalsProps {
-  auth: { user: { id: number; name: string; email: string; role: string } };
-}
-
-export default function CafeApprovals({ auth }: CafeApprovalsProps) {
+export default function CafeApprovals() {
   const { user } = useAuth();
   const toast = useToast();
 

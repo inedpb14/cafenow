@@ -20,7 +20,7 @@
 ## 🛠️ Tech Stack
 
 ### Backend
-- **Framework**: Laravel 13.x (PHP 8.3+)
+- **Framework**: Laravel 13.x (PHP 8.4+)
 - **Autentikasi & Sesi**: Laravel Fortify & Laravel Sanctum
 - **Real-Time Broadcasting**: Laravel Reverb
 - **Analisis Statis & Code Quality**: Larastan (PHPStan Level 7), Laravel Pint
@@ -41,7 +41,7 @@
 
 Sebelum memulai instalasi, pastikan lingkungan pengembangan lokal Anda telah terinstal:
 
-- **PHP** `>= 8.3` (dengan ekstensi: `pdo`, `mbstring`, `openssl`, `bcmath`, `curl`, `json`, `fileinfo`)
+- **PHP** `>= 8.4` (dengan ekstensi: `pdo`, `mbstring`, `openssl`, `bcmath`, `curl`, `json`, `fileinfo`)
 - **Composer** `>= 2.7`
 - **Node.js** `>= 20.x` atau `22.x` dan **npm** / **pnpm**
 - **Database**: MySQL 8.x (atau menggunakan SQLite bawaan)

@@ -1,5 +1,5 @@
 import OwnerLayout from '@/components/Owner/OwnerLayout';
-import { Head, Link, usePage, router } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 import { Button } from '@/components/ui/button';
 import { 
     Calendar, 
@@ -55,8 +55,6 @@ interface OwnerDashboardProps {
 }
 
 export default function OwnerDashboard(props: OwnerDashboardProps) {
-    usePage().props;
-
     const cafeInfo = props.cafe;
     
     const dashboardMetrics = props.metrics ?? {

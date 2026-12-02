@@ -1,20 +1,17 @@
 import { useState } from 'react';
-import { Head, Link, usePage, router } from '@inertiajs/react';
+import { Head, Link, usePage } from '@inertiajs/react';
 import { 
     Search, 
     MapPin, 
-    Calendar, 
     Coffee, 
     Clock, 
     Sparkles, 
     CheckCircle2, 
-    ArrowRight, 
     Utensils, 
     ShieldCheck, 
     Store, 
     TrendingUp, 
     ChevronRight,
-    Users,
     Star,
     Menu as MenuIcon,
     X,
@@ -58,7 +55,6 @@ export default function Welcome({ cafes: dbCafes, menuItems: dbMenuItems, stats:
 
     // Partnership Form State
     const [partnerForm, setPartnerForm] = useState({ cafe_name: '', owner_name: '', phone: '', area: '' });
-    const [submittedPartner, setSubmittedPartner] = useState(false);
 
     // Cafes & Menu data strictly from DB props
     const cafesList: CafeItem[] = dbCafes ?? [];
@@ -561,19 +557,7 @@ export default function Welcome({ cafes: dbCafes, menuItems: dbMenuItems, stats:
                                 Isi formulir singkat ini dan tim operasional CafeNow akan segera menghubungi Anda untuk verifikasi lokasi.
                             </p>
 
-                            {submittedPartner ? (
-                                <div className="p-6 bg-emerald-50 border-2 border-emerald-600 text-emerald-900 space-y-3 text-center">
-                                    <CheckCircle2 className="size-10 text-emerald-600 mx-auto" />
-                                    <h4 className="font-bold text-sm">Pengajuan Kemitraan Berhasil Dikirim!</h4>
-                                    <p className="text-xs text-emerald-800">
-                                        Terima kasih <strong>{partnerForm.owner_name || 'Pemilik Cafe'}</strong>. Tim kemitraan CafeNow akan menghubungi nomor WhatsApp Anda dalam kurun 1x24 jam.
-                                    </p>
-                                    <Link href="/register" className="btn-primary text-xs py-2 px-4 inline-block mt-2">
-                                        Daftar Akun Owner
-                                    </Link>
-                                </div>
-                            ) : (
-                                <form onSubmit={handlePartnerSubmit} className="space-y-4">
+                            <form onSubmit={handlePartnerSubmit} className="space-y-4">
                                     <div>
                                         <label className="block text-xs font-semibold mb-1.5">Nama Cafe / Usaha</label>
                                         <input 
@@ -623,8 +607,7 @@ export default function Welcome({ cafes: dbCafes, menuItems: dbMenuItems, stats:
                                     <button type="submit" className="w-full btn-primary text-xs py-3 cursor-pointer">
                                         Kirim Pengajuan Kemitraan
                                     </button>
-                                </form>
-                            )}
+                            </form>
                         </div>
                     </div>
                 </div>

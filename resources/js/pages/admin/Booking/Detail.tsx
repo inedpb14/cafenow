@@ -10,7 +10,6 @@ import {
   Phone,
   Store,
   User as UserIcon,
-  Users,
   Utensils,
   Wallet,
   XCircle,

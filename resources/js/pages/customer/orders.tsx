@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { Utensils, Clock, CheckCircle2, Coffee, ChevronRight } from 'lucide-react';
+import { Utensils, ChevronRight } from 'lucide-react';
 
 interface OrdersProps {
     orders: {
