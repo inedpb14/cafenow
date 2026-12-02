@@ -37,10 +37,12 @@ readonly class AvailabilityService
         $open = $entry['open'] ?? '08:00';
         $close = $entry['close'] ?? '22:00';
 
-        $start = Carbon::parse($startTime)->format('H:i');
-        $end = Carbon::parse($startTime)->addMinutes($durationMinutes)->format('H:i');
+        $start = Carbon::parse($date.' '.$startTime);
+        $end = $start->copy()->addMinutes($durationMinutes);
+        $openAt = Carbon::parse($date.' '.$open);
+        $closeAt = Carbon::parse($date.' '.$close);
 
-        return $start >= $open && $end <= $close;
+        return $start->greaterThanOrEqualTo($openAt) && $end->lessThanOrEqualTo($closeAt);
     }
 
     public function isAvailable(
@@ -50,17 +52,24 @@ readonly class AvailabilityService
         string $endTime,
         ?int $ignoreBookingId = null,
     ): bool {
+        // shortcut: cache lock is only an early-reject hint; the DB overlap check under the table row lock is the truth.
         if ($this->lockService->isLocked($tableId, $date, $startTime)) {
             return false;
         }
 
-        // Time-only columns cannot represent a booking that crosses midnight;
-        // operational hours keep every booking inside one day.
+        $start = Carbon::parse($startTime);
+        $end = Carbon::parse($endTime);
+
+        // Time-only columns cannot represent a booking that crosses midnight.
+        if ($end->lessThanOrEqualTo($start)) {
+            return false;
+        }
+
         return ! Booking::where('table_id', $tableId)
             ->whereDate('booking_date', $date)
             ->whereIn('status', ['confirmed', 'pending', 'no_show'])
-            ->whereTime('start_time', '<', Carbon::parse($endTime)->format('H:i:s'))
-            ->whereTime('end_time', '>', Carbon::parse($startTime)->format('H:i:s'))
+            ->whereTime('start_time', '<', $end->format('H:i:s'))
+            ->whereTime('end_time', '>', $start->format('H:i:s'))
             ->when($ignoreBookingId !== null, fn ($query) => $query->whereKeyNot($ignoreBookingId))
             ->exists();
     }
