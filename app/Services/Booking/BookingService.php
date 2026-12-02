@@ -57,15 +57,6 @@ readonly class BookingService
             throw new SlotNotAvailableException('Waktu booking di luar jam operasional cafe');
         }
 
-        $slotKey = "{$data['booking_date']}:{$data['start_time']}";
-        if (! $this->availabilityService->isAvailable($table->id, $data['booking_date'], $data['start_time'])) {
-            throw new SlotNotAvailableException;
-        }
-
-        if (! $this->lockService->acquire($table->id, $data['booking_date'], $data['start_time'])) {
-            throw new SlotNotAvailableException('Meja sedang dikunci oleh pengguna lain');
-        }
-
         $duration = $data['duration_minutes'];
         $start = Carbon::parse($data['start_time']);
         $end = $start->copy()->addMinutes($duration);
@@ -74,6 +65,21 @@ readonly class BookingService
         $commission = $this->commissionService->calculateBookingCommission($price);
 
         $booking = DB::transaction(function () use ($data, $customerId, $table, $start, $end, $duration, $price, $commission) {
+            Table::whereKey($table->id)->lockForUpdate()->firstOrFail();
+
+            if (! $this->availabilityService->isAvailable(
+                $table->id,
+                $data['booking_date'],
+                $data['start_time'],
+                $end->format('H:i'),
+            )) {
+                throw new SlotNotAvailableException;
+            }
+
+            if (! $this->lockService->acquire($table->id, $data['booking_date'], $data['start_time'])) {
+                throw new SlotNotAvailableException('Meja sedang dikunci oleh pengguna lain');
+            }
+
             $booking = Booking::create([
                 'cafe_id' => $table->cafe_id,
                 'table_id' => $table->id,
@@ -169,19 +175,30 @@ readonly class BookingService
             throw new SlotNotAvailableException('Waktu booking di luar jam operasional cafe');
         }
 
-        if (! $this->availabilityService->isAvailable($booking->table_id, $newSchedule['booking_date'], $newSchedule['start_time'])) {
-            throw new SlotNotAvailableException;
-        }
-
         $oldDate = $booking->booking_date->format('Y-m-d');
         $oldStart = $booking->start_time->format('H:i');
+        $end = Carbon::parse($newSchedule['start_time'])->addMinutes($newSchedule['duration_minutes']);
 
-        $booking->update([
-            'booking_date' => $newSchedule['booking_date'],
-            'start_time' => $newSchedule['start_time'],
-            'end_time' => Carbon::parse($newSchedule['start_time'])->addMinutes($newSchedule['duration_minutes']),
-            'duration_minutes' => $newSchedule['duration_minutes'],
-        ]);
+        DB::transaction(function () use ($booking, $newSchedule, $end) {
+            Table::whereKey($booking->table_id)->lockForUpdate()->firstOrFail();
+
+            if (! $this->availabilityService->isAvailable(
+                $booking->table_id,
+                $newSchedule['booking_date'],
+                $newSchedule['start_time'],
+                $end->format('H:i'),
+                $booking->id,
+            )) {
+                throw new SlotNotAvailableException;
+            }
+
+            $booking->update([
+                'booking_date' => $newSchedule['booking_date'],
+                'start_time' => $newSchedule['start_time'],
+                'end_time' => $end,
+                'duration_minutes' => $newSchedule['duration_minutes'],
+            ]);
+        });
 
         BookingRescheduled::dispatch(
             $booking->id,

@@ -43,24 +43,33 @@ readonly class AvailabilityService
         return $start >= $open && $end <= $close;
     }
 
-    public function isAvailable(int $tableId, string $date, string $startTime): bool
-    {
+    public function isAvailable(
+        int $tableId,
+        string $date,
+        string $startTime,
+        string $endTime,
+        ?int $ignoreBookingId = null,
+    ): bool {
         if ($this->lockService->isLocked($tableId, $date, $startTime)) {
             return false;
         }
 
+        // Time-only columns cannot represent a booking that crosses midnight;
+        // operational hours keep every booking inside one day.
         return ! Booking::where('table_id', $tableId)
             ->whereDate('booking_date', $date)
-            ->whereTime('start_time', Carbon::parse($startTime)->format('H:i:s'))
             ->whereIn('status', ['confirmed', 'pending', 'no_show'])
+            ->whereTime('start_time', '<', Carbon::parse($endTime)->format('H:i:s'))
+            ->whereTime('end_time', '>', Carbon::parse($startTime)->format('H:i:s'))
+            ->when($ignoreBookingId !== null, fn ($query) => $query->whereKeyNot($ignoreBookingId))
             ->exists();
     }
 
     /**
-     * @param array<string, array<int, array{open: string, close: string}>>|null $operationalHours
-     * @return \Illuminate\Support\Collection<int, array{time: string, status: string}>
+     * @param  array<string, array<int, array{open: string, close: string}>>|null  $operationalHours
+     * @return Collection<int, array{time: string, status: string}>
      */
-    public function getSlots(int $tableId, string $date, int $cafeId, ?array $operationalHours = null): \Illuminate\Support\Collection
+    public function getSlots(int $tableId, string $date, int $cafeId, ?array $operationalHours = null): Collection
     {
         $day = strtolower(Carbon::parse($date)->format('D'));
         $hours = $operationalHours[$day] ?? null;
@@ -75,8 +84,7 @@ readonly class AvailabilityService
         $bookings = Booking::where('table_id', $tableId)
             ->whereDate('booking_date', $date)
             ->whereIn('status', ['confirmed', 'pending', 'no_show'])
-            ->get()
-            ->keyBy(fn (Booking $b) => $b->start_time->format('H:i'));
+            ->get();
 
         $slots = collect();
         $start = Carbon::parse($date.' '.$open);
@@ -84,9 +92,16 @@ readonly class AvailabilityService
 
         while ($start < $end) {
             $time = $start->format('H:i');
+            $slotStart = $start->hour * 60 + $start->minute;
+            $slotEnd = $slotStart + 30;
             $status = match (true) {
                 $this->lockService->isLocked($tableId, $date, $time) => 'locked',
-                isset($bookings[$time]) => 'booked',
+                $bookings->contains(function (Booking $booking) use ($slotStart, $slotEnd): bool {
+                    $bookingStart = $booking->start_time->hour * 60 + $booking->start_time->minute;
+                    $bookingEnd = $booking->end_time->hour * 60 + $booking->end_time->minute;
+
+                    return $bookingStart < $slotEnd && $bookingEnd > $slotStart;
+                }) => 'booked',
                 $start->isPast() => 'unavailable',
                 default => 'available',
             };
