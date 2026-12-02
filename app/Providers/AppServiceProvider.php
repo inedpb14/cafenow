@@ -50,13 +50,6 @@ class AppServiceProvider extends ServiceProvider
             return;
         }
 
-        $database = (string) DB::connection()->getConfig('database');
-
-        // Artisan commands like package:discover can boot before the SQLite file exists.
-        if ($database !== ':memory:' && ! is_file($database)) {
-            return;
-        }
-
         $pdo = DB::connection()->getPdo();
 
         $pdo->sqliteCreateFunction('radians', fn ($deg) => deg2rad($deg));
