@@ -319,6 +319,9 @@ class PaymentController extends Controller
         $signatureKey = $this->stringValue($payload['signature_key'] ?? '');
         $transactionStatus = $this->stringValue($payload['transaction_status'] ?? '');
         $fraudStatus = $this->stringValue($payload['fraud_status'] ?? '');
+        $transactionId = $this->stringValue($payload['transaction_id'] ?? '');
+        $refundKey = $this->stringValue($payload['refund_key'] ?? '');
+        $refundAmount = $this->stringValue($payload['refund_amount'] ?? '');
 
         if (! $this->paymentGateway->verifySignature($orderId, $statusCode, $grossAmount, $signatureKey)) {
             Log::warning('Midtrans webhook signature invalid', ['order_id' => $orderId]);
@@ -330,7 +333,21 @@ class PaymentController extends Controller
             ], 401);
         }
 
-        $response = DB::transaction(function () use ($orderId, $grossAmount, $statusCode, $transactionStatus, $fraudStatus, $payload): JsonResponse {
+        $response = DB::transaction(function () use ($orderId, $grossAmount, $statusCode, $transactionStatus, $fraudStatus, $transactionId, $refundKey, $refundAmount, $payload): JsonResponse {
+            $inserted = DB::table('processed_webhook_events')->insertOrIgnore([
+                'order_id' => $orderId,
+                'transaction_id' => $transactionId,
+                'transaction_status' => $transactionStatus,
+                'fraud_status' => $fraudStatus,
+                'refund_key' => $refundKey,
+                'refund_amount' => $refundAmount,
+                'processed_at' => now(),
+            ]);
+
+            if ($inserted === 0) {
+                return $this->successResponse();
+            }
+
             $payment = Payment::where('midtrans_order_id', $orderId)->lockForUpdate()->first();
 
             if ($payment === null) {
