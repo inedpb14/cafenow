@@ -225,10 +225,7 @@ class BookingController extends Controller
             ], 422);
         }
 
-        $booking->update([
-            'duration_minutes' => $totalDuration,
-            'extend_count' => $booking->extend_count + 1,
-        ]);
+        $this->bookingService->extend($booking, $additionalMinutes);
         BookingExtended::dispatch($booking->id, $additionalMinutes);
 
         return response()->json([

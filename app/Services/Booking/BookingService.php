@@ -211,6 +211,41 @@ readonly class BookingService
         return $booking;
     }
 
+    public function extend(Booking $booking, int $additionalMinutes): Booking
+    {
+        $date = $booking->booking_date->format('Y-m-d');
+        $startTime = $booking->start_time->format('H:i');
+        $oldEnd = $booking->end_time->format('H:i');
+        $totalDuration = $booking->duration_minutes + $additionalMinutes;
+        $newEnd = Carbon::parse($startTime)->addMinutes($totalDuration);
+
+        if (! $this->availabilityService->isWithinOperationalHours($booking->cafe, $date, $startTime, $totalDuration)) {
+            throw new SlotNotAvailableException('Waktu perpanjangan di luar jam operasional cafe');
+        }
+
+        DB::transaction(function () use ($booking, $date, $oldEnd, $newEnd, $totalDuration): void {
+            Table::whereKey($booking->table_id)->lockForUpdate()->firstOrFail();
+
+            if (! $this->availabilityService->isAvailable(
+                $booking->table_id,
+                $date,
+                $oldEnd,
+                $newEnd->format('H:i'),
+                $booking->id,
+            )) {
+                throw new SlotNotAvailableException('Slot setelah booking sudah terisi');
+            }
+
+            $booking->update([
+                'duration_minutes' => $totalDuration,
+                'end_time' => $newEnd,
+                'extend_count' => $booking->extend_count + 1,
+            ]);
+        });
+
+        return $booking;
+    }
+
     /**
      * @param  array<string, mixed>  $data
      */
