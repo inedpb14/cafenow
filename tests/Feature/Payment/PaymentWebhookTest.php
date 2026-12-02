@@ -693,6 +693,63 @@ final class PaymentWebhookTest extends TestCase
         ]);
     }
 
+    public function test_duplicate_webhook_is_recorded_once(): void
+    {
+        $this->pendingPayment('ORDER-WEBHOOK-DEDUP');
+
+        $payload = [
+            'order_id' => 'ORDER-WEBHOOK-DEDUP',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+            'transaction_id' => 'midtrans-tx-dedup',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-DEDUP', '200', '50000.00'),
+        ];
+
+        $this->postJson('/api/payments/webhook', $payload)->assertOk();
+        $this->postJson('/api/payments/webhook', $payload)->assertOk();
+
+        $this->assertDatabaseCount('processed_webhook_events', 1);
+    }
+
+    public function test_capture_challenge_then_accept_are_processed_separately(): void
+    {
+        [, $booking, $payment] = $this->pendingPayment('ORDER-WEBHOOK-CAPTURE');
+
+        Event::fake([BookingConfirmed::class]);
+
+        $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-CAPTURE',
+            'status_code' => '201',
+            'gross_amount' => '50000.00',
+            'transaction_id' => 'midtrans-tx-capture',
+            'transaction_status' => 'capture',
+            'fraud_status' => 'challenge',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-CAPTURE', '201', '50000.00'),
+        ])->assertOk();
+
+        $this->assertSame('pending', $payment->fresh()->status);
+
+        $this->postJson('/api/payments/webhook', [
+            'order_id' => 'ORDER-WEBHOOK-CAPTURE',
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_id' => 'midtrans-tx-capture',
+            'transaction_status' => 'capture',
+            'fraud_status' => 'accept',
+            'signature_key' => $this->makeSignature('ORDER-WEBHOOK-CAPTURE', '200', '50000.00'),
+        ])->assertOk();
+
+        Event::assertDispatchedTimes(BookingConfirmed::class, 1);
+        $this->assertSame('success', $payment->fresh()->status);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+        ]);
+        $this->assertDatabaseCount('processed_webhook_events', 2);
+    }
+
     public function test_dummy_webhook_returns_not_found(): void
     {
         config(['services.midtrans.server_key' => '']);
