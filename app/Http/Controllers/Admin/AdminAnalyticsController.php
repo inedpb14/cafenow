@@ -9,10 +9,11 @@ use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Inertia\Response;
 
 class AdminAnalyticsController extends Controller
 {
-    public function index(Request $request): \Inertia\Response
+    public function index(Request $request): Response
     {
         return inertia('Admin/Analytics');
     }
@@ -32,6 +33,7 @@ class AdminAnalyticsController extends Controller
             ->pluck('count', 'status');
 
         $totalRevenue = Booking::where('status', 'completed')
+            ->where('payment_status', '!=', 'refunded')
             ->sum('cafe_receives');
 
         return response()->json([
@@ -64,6 +66,7 @@ class AdminAnalyticsController extends Controller
         };
 
         $commissions = Booking::where('status', 'completed')
+            ->where('payment_status', '!=', 'refunded')
             ->whereBetween('booking_date', [$from, $to])
             ->get()
             ->groupBy(fn (Booking $booking) => $booking->booking_date->format($dateFormat))
@@ -85,6 +88,7 @@ class AdminAnalyticsController extends Controller
         $endDate = $request->query('end_date');
 
         $data = Booking::where('status', 'completed')
+            ->where('payment_status', '!=', 'refunded')
             ->whereBetween('created_at', [$startDate, $endDate])
             ->selectRaw('DATE(created_at) as date, COALESCE(SUM(commission), 0) as revenue')
             ->groupBy('date')
@@ -101,8 +105,8 @@ class AdminAnalyticsController extends Controller
     {
         $limit = $request->query('top', 10);
 
-        $cafes = Cafe::withCount('bookings')
-            ->withSum('bookings', 'commission')
+        $cafes = Cafe::withCount(['bookings' => fn ($query) => $query->where('payment_status', '!=', 'refunded')])
+            ->withSum(['bookings' => fn ($query) => $query->where('payment_status', '!=', 'refunded')], 'commission')
             ->where('status', 'approved')
             ->orderByDesc('bookings_count')
             ->limit($limit)
@@ -142,6 +146,7 @@ class AdminAnalyticsController extends Controller
 
         $bookings = Booking::with('cafe')
             ->where('status', 'completed')
+            ->where('payment_status', '!=', 'refunded')
             ->whereBetween('created_at', [$startDate, $endDate])
             ->get();
 

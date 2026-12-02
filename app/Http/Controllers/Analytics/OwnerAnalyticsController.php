@@ -31,6 +31,7 @@ class OwnerAnalyticsController extends Controller
         $todayRevenue = Booking::whereIn('cafe_id', $cafeIds)
             ->whereDate('booking_date', $today)
             ->where('status', 'completed')
+            ->where('payment_status', '!=', 'refunded')
             ->sum('cafe_receives');
 
         $pendingOrders = MenuOrder::whereIn('cafe_id', $cafeIds)
@@ -70,6 +71,7 @@ class OwnerAnalyticsController extends Controller
 
         $bookings = Booking::whereIn('cafe_id', $cafeIds)
             ->where('status', 'completed')
+            ->where('payment_status', '!=', 'refunded')
             ->whereBetween('booking_date', [$from, $to])
             ->get()
             ->groupBy(fn (Booking $booking) => $booking->booking_date->format($dateFormat))

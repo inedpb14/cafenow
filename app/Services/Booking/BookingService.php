@@ -15,9 +15,12 @@ use App\Exceptions\SlotNotAvailableException;
 use App\Models\Booking;
 use App\Models\Table;
 use App\Services\Payment\CommissionService;
+use App\Services\Payment\RefundService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Throwable;
 
 readonly class BookingService
 {
@@ -27,6 +30,7 @@ readonly class BookingService
         private CommissionService $commissionService,
         private CheckBookingEligibility $checkEligibilityAction,
         private CalculateSurgePrice $calculateSurgePrice,
+        private RefundService $refundService,
     ) {}
 
     private function checkEligibility(string $date, string $startTime): void
@@ -137,11 +141,8 @@ readonly class BookingService
 
     public function cancel(Booking $booking, string $cancelledBy, ?string $reason = null): void
     {
-        if ($cancelledBy === 'customer') {
-            $startTime = Carbon::parse($booking->booking_date->format('Y-m-d').' '.$booking->start_time->format('H:i'));
-            if (Carbon::now()->diffInHours($startTime, false) < 3) {
-                throw new CancellationTimeExpiredException;
-            }
+        if ($cancelledBy === 'customer' && $booking->cancellationDeadline()->isPast()) {
+            throw new CancellationTimeExpiredException;
         }
 
         $booking->update([
@@ -152,7 +153,35 @@ readonly class BookingService
 
         $this->lockService->releaseForBooking($booking);
 
+        if ($booking->payment_status === 'paid') {
+            $this->refundPaidBooking($booking);
+        }
+
         BookingCancelled::dispatch($booking->id, $cancelledBy, $reason);
+    }
+
+    private function refundPaidBooking(Booking $booking): void
+    {
+        $payment = $booking->payment;
+
+        if ($payment === null || $payment->status !== 'success') {
+            $payment = $booking->payments()->where('status', 'success')->latest('id')->first();
+        }
+
+        if ($payment === null) {
+            return;
+        }
+
+        try {
+            $this->refundService->ensureSystemRequest($payment, $booking, 'Booking dibatalkan');
+            $this->refundService->processPendingSystemRefund($payment);
+        } catch (Throwable $exception) {
+            Log::error('Cancellation refund failed', [
+                'booking_id' => $booking->id,
+                'payment_id' => $payment->id,
+                'error' => $exception->getMessage(),
+            ]);
+        }
     }
 
     /**

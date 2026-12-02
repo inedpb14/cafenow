@@ -33,6 +33,9 @@ final class RefundFlowTest extends TestCase
             'status' => $bookingStatus,
             'payment_status' => $bookingPaymentStatus,
             'total_price' => 50000,
+            'booking_date' => now()->addWeek()->format('Y-m-d'),
+            'start_time' => '12:00',
+            'end_time' => '13:00',
         ]);
         $payment = Payment::create([
             'payable_type' => 'booking',
@@ -486,5 +489,40 @@ final class RefundFlowTest extends TestCase
             ->assertConflict();
 
         $this->assertSame('pending', $refund->fresh()->status);
+    }
+
+    public function test_refund_request_is_rejected_inside_three_hour_window(): void
+    {
+        [$customer, $booking] = $this->bookingWithPayment();
+        $booking->update([
+            'booking_date' => today()->format('Y-m-d'),
+            'start_time' => now()->addHours(2)->format('H:i'),
+        ]);
+
+        $this->actingAs($customer)
+            ->postJson("/api/bookings/{$booking->id}/refund-request", $this->refundPayload())
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'REFUND_WINDOW_CLOSED');
+    }
+
+    public function test_refund_request_is_rejected_for_completed_booking(): void
+    {
+        [$customer, $booking] = $this->bookingWithPayment('success', 'completed', 'paid');
+
+        $this->actingAs($customer)
+            ->postJson("/api/bookings/{$booking->id}/refund-request", $this->refundPayload())
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'BOOKING_NOT_REFUNDABLE');
+    }
+
+    public function test_refund_request_is_rejected_after_check_in(): void
+    {
+        [$customer, $booking] = $this->bookingWithPayment();
+        $booking->update(['check_in_time' => now()]);
+
+        $this->actingAs($customer)
+            ->postJson("/api/bookings/{$booking->id}/refund-request", $this->refundPayload())
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'BOOKING_NOT_REFUNDABLE');
     }
 }

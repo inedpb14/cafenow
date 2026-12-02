@@ -119,4 +119,15 @@ final class BookingOverlapEdgeTest extends TestCase
                 ->isWithinOperationalHours($this->cafe, $date, '22:00', 120),
         );
     }
+
+    public function test_wrapped_interval_is_rejected_without_operational_hours(): void
+    {
+        $this->cafe->update(['operational_hours' => []]);
+        $date = today()->addWeek()->format('Y-m-d');
+
+        $this->assertFalse(
+            $this->app->make(AvailabilityService::class)
+                ->isAvailable($this->table->id, $date, '23:00', '01:00'),
+        );
+    }
 }
