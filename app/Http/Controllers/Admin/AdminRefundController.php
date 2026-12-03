@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin;
 
 use App\Enums\AdminAction;
+use App\Enums\NotificationType;
 use App\Exceptions\PaymentFailedException;
 use App\Exceptions\RefundConflictException;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\RefundRequestResource;
+use App\Models\Notification;
 use App\Models\RefundRequest;
 use App\Services\Payment\RefundService;
 use App\Traits\LogsAdminActions;
@@ -87,10 +89,16 @@ class AdminRefundController extends Controller
             ['status' => $refund->status, 'admin_notes' => $notes],
         );
 
+        $fresh = $refund->fresh();
+
+        if ($fresh->status === 'processed') {
+            $this->notifyRefundOutcome($fresh, 'processed');
+        }
+
         return response()->json([
             'success' => true,
-            'data' => new RefundRequestResource($refund->fresh()),
-            'message' => $refund->status === 'processed' ? 'Refund processed' : 'Refund sedang diproses',
+            'data' => new RefundRequestResource($fresh),
+            'message' => $fresh->status === 'processed' ? 'Refund processed' : 'Refund sedang diproses',
         ]);
     }
 
@@ -118,7 +126,35 @@ class AdminRefundController extends Controller
             ['status' => $refund->status, 'admin_notes' => $reason],
         );
 
+        $this->notifyRefundOutcome($refund->fresh(), 'rejected');
+
         return response()->json(['success' => true, 'message' => 'Refund rejected']);
+    }
+
+    /**
+     * @param  'processed'|'rejected'  $outcome
+     */
+    private function notifyRefundOutcome(RefundRequest $refund, string $outcome): void
+    {
+        $refund->load(['booking', 'customer']);
+
+        $isProcessed = $outcome === 'processed';
+
+        Notification::create([
+            'recipient_id' => $refund->customer_id,
+            'recipient_type' => 'customer',
+            'subject' => $isProcessed ? 'Refund Diproses' : 'Refund Ditolak',
+            'message' => $isProcessed
+                ? "Refund untuk booking {$refund->booking->booking_reference} telah diproses."
+                : 'Refund untuk booking '.$refund->booking->booking_reference.' ditolak: '.($refund->admin_notes ?? '-'),
+            'notification_type' => $isProcessed
+                ? NotificationType::RefundProcessed->value
+                : NotificationType::RefundRejected->value,
+            'related_entity_type' => 'refund_request',
+            'related_entity_id' => $refund->id,
+            'sent_at' => now(),
+            'delivery_status' => 'sent',
+        ]);
     }
 
     private function conflict(RefundConflictException $exception): JsonResponse

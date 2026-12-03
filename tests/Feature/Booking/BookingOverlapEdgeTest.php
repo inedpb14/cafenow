@@ -70,22 +70,6 @@ final class BookingOverlapEdgeTest extends TestCase
         ];
     }
 
-    public function test_extend_updates_end_time_and_blocks_overlap(): void
-    {
-        $booking = $this->booking('10:00', '12:00', 120);
-        $this->actingAs($this->customer);
-
-        $this->postJson("/api/bookings/{$booking->id}/extend", ['additional_minutes' => 60])
-            ->assertOk();
-
-        $this->assertSame('13:00', $booking->fresh()->end_time->format('H:i'));
-        $this->assertSame(180, $booking->fresh()->duration_minutes);
-
-        $this->expectException(SlotNotAvailableException::class);
-
-        $this->service->create($this->payload('12:30', 60), $this->customer->id);
-    }
-
     public function test_extend_into_next_booking_is_rejected(): void
     {
         $booking = $this->booking('10:00', '12:00', 120);
@@ -104,6 +88,50 @@ final class BookingOverlapEdgeTest extends TestCase
         $this->expectException(SlotNotAvailableException::class);
 
         $this->service->create($this->payload('23:00', 120), $this->customer->id);
+    }
+
+    public function test_extend_rejected_when_limit_reached(): void
+    {
+        $booking = $this->booking('10:00', '12:00', 60);
+        $booking->forceFill(['extend_count' => 3])->save();
+
+        $this->actingAs($this->customer)
+            ->postJson("/api/bookings/{$booking->id}/extend", ['additional_minutes' => 30])
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'EXTEND_LIMIT');
+
+        $this->assertSame(3, $booking->fresh()->extend_count);
+    }
+
+    public function test_extend_rejected_when_doubling_duration(): void
+    {
+        $booking = $this->booking('10:00', '12:00', 60);
+
+        $this->actingAs($this->customer)
+            ->postJson("/api/bookings/{$booking->id}/extend", ['additional_minutes' => 120])
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'EXTEND_LIMIT');
+
+        $this->assertSame('12:00', $booking->fresh()->end_time->format('H:i'));
+        $this->assertSame(60, $booking->fresh()->duration_minutes);
+        $this->assertSame(0, $booking->fresh()->extend_count);
+    }
+
+    public function test_extend_updates_end_time_and_blocks_overlap(): void
+    {
+        $booking = $this->booking('10:00', '12:00', 120);
+        $this->actingAs($this->customer);
+
+        $this->postJson("/api/bookings/{$booking->id}/extend", ['additional_minutes' => 60])
+            ->assertOk();
+
+        $this->assertSame('13:00', $booking->fresh()->end_time->format('H:i'));
+        $this->assertSame(180, $booking->fresh()->duration_minutes);
+        $this->assertSame(1, $booking->fresh()->extend_count);
+
+        $this->expectException(SlotNotAvailableException::class);
+
+        $this->service->create($this->payload('12:30', 60), $this->customer->id);
     }
 
     public function test_operational_hours_reject_wrapped_end_time(): void

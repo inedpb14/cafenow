@@ -14,13 +14,17 @@ interface Refund {
   id: number;
   booking: { id: number; booking_code: string };
   customer: { id: number; name: string };
-  refund_amount: number;
+  amount: number;
   reason: string;
   status: string;
-  bank_account: string;
   bank_name: string;
-  account_holder: string;
+  account_number: string;
+  account_holder_name: string;
   admin_notes: string;
+  gateway_refund_id: string | null;
+  transfer_proof: string | null;
+  processed_by: number | null;
+  processed_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -96,12 +100,9 @@ export default function RefundQueue() {
   const statusBadgeVariant = (s: string) => {
     switch (s) {
       case 'processed':
-      case 'completed':
         return 'success';
       case 'rejected':
         return 'danger';
-      case 'in_progress':
-        return 'pending';
       case 'pending':
         return 'pending';
       default:
@@ -111,9 +112,7 @@ export default function RefundQueue() {
 
   const statuses = [
     { value: 'pending', label: 'Pending' },
-    { value: 'in_progress', label: 'Proses' },
     { value: 'processed', label: 'Selesai' },
-    { value: 'completed', label: 'Selesai (lama)' },
     { value: 'rejected', label: 'Ditolak' },
   ];
 
@@ -181,7 +180,7 @@ export default function RefundQueue() {
                         <div>
                           <p className="text-gray-600">Jumlah Refund</p>
                           <p className="font-bold text-[#b8863b]">
-                            {formatCurrency(refund.refund_amount)}
+                            {formatCurrency(refund.amount)}
                           </p>
                         </div>
                         <div>
@@ -258,7 +257,7 @@ export default function RefundQueue() {
                   </p>
                   <p>
                     <span className="font-medium">Jumlah Refund:</span>{' '}
-                    {formatCurrency(selectedRefund.refund_amount)}
+                    {formatCurrency(selectedRefund.amount)}
                   </p>
                   <p>
                     <span className="font-medium">Alasan:</span>{' '}
@@ -284,14 +283,38 @@ export default function RefundQueue() {
                   </p>
                   <p>
                     <span className="font-medium">Atas Nama:</span>{' '}
-                    {selectedRefund.account_holder}
+                    {selectedRefund.account_holder_name}
                   </p>
                   <p>
                     <span className="font-medium">No Rekening:</span>{' '}
                     <code className="bg-gray-100 px-2 py-1 rounded">
-                      {selectedRefund.bank_account}
+                      {selectedRefund.account_number}
                     </code>
                   </p>
+                  {selectedRefund.gateway_refund_id && (
+                    <p>
+                      <span className="font-medium">ID Refund Gateway:</span>{' '}
+                      {selectedRefund.gateway_refund_id}
+                    </p>
+                  )}
+                  {selectedRefund.transfer_proof && (
+                    <p>
+                      <span className="font-medium">Bukti Transfer:</span>{' '}
+                      {selectedRefund.transfer_proof}
+                    </p>
+                  )}
+                  {selectedRefund.processed_at && (
+                    <p>
+                      <span className="font-medium">Diproses Pada:</span>{' '}
+                      {new Date(selectedRefund.processed_at).toLocaleString('id-ID')}
+                    </p>
+                  )}
+                  {selectedRefund.processed_by !== null && selectedRefund.processed_by !== undefined && (
+                    <p>
+                      <span className="font-medium">Diproses Oleh:</span>{' '}
+                      {String(selectedRefund.processed_by)}
+                    </p>
+                  )}
                 </div>
               </div>
 

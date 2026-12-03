@@ -11,6 +11,7 @@ use App\Events\BookingConfirmed;
 use App\Events\BookingRescheduled;
 use App\Exceptions\CafeNotActiveException;
 use App\Exceptions\CancellationTimeExpiredException;
+use App\Exceptions\ExtendLimitException;
 use App\Exceptions\SlotNotAvailableException;
 use App\Models\Booking;
 use App\Models\Table;
@@ -245,34 +246,53 @@ readonly class BookingService
         $date = $booking->booking_date->format('Y-m-d');
         $startTime = $booking->start_time->format('H:i');
         $oldEnd = $booking->end_time->format('H:i');
-        $totalDuration = $booking->duration_minutes + $additionalMinutes;
-        $newEnd = Carbon::parse($startTime)->addMinutes($totalDuration);
+        $newEnd = Carbon::parse($startTime)->addMinutes($booking->duration_minutes + $additionalMinutes);
 
-        if (! $this->availabilityService->isWithinOperationalHours($booking->cafe, $date, $startTime, $totalDuration)) {
+        if (! $this->availabilityService->isWithinOperationalHours($booking->cafe, $date, $startTime, $booking->duration_minutes + $additionalMinutes)) {
             throw new SlotNotAvailableException('Waktu perpanjangan di luar jam operasional cafe');
         }
 
-        DB::transaction(function () use ($booking, $date, $oldEnd, $newEnd, $totalDuration): void {
-            Table::whereKey($booking->table_id)->lockForUpdate()->firstOrFail();
+        return DB::transaction(function () use ($booking, $date, $oldEnd, $startTime, $newEnd, $additionalMinutes): Booking {
+            $lockedBooking = Booking::whereKey($booking->id)->lockForUpdate()->firstOrFail();
+
+            if ($lockedBooking->status !== 'confirmed') {
+                throw new ExtendLimitException('Booking harus berstatus confirmed');
+            }
+
+            if ($lockedBooking->extend_count >= 3) {
+                throw new ExtendLimitException('Batas perpanjangan tercapai (maks 3x)');
+            }
+
+            $totalDuration = $lockedBooking->duration_minutes + $additionalMinutes;
+
+            if ($totalDuration > $lockedBooking->duration_minutes * 2) {
+                throw new ExtendLimitException('Total durasi tidak boleh melebihi 2x durasi awal');
+            }
+
+            $newEnd = Carbon::parse($startTime)->addMinutes($totalDuration);
+
+            if (! $this->availabilityService->isWithinOperationalHours($lockedBooking->cafe, $date, $startTime, $totalDuration)) {
+                throw new SlotNotAvailableException('Waktu perpanjangan di luar jam operasional cafe');
+            }
 
             if (! $this->availabilityService->isAvailable(
-                $booking->table_id,
+                $lockedBooking->table_id,
                 $date,
                 $oldEnd,
                 $newEnd->format('H:i'),
-                $booking->id,
+                $lockedBooking->id,
             )) {
                 throw new SlotNotAvailableException('Slot setelah booking sudah terisi');
             }
 
-            $booking->update([
+            $lockedBooking->update([
                 'duration_minutes' => $totalDuration,
                 'end_time' => $newEnd,
-                'extend_count' => $booking->extend_count + 1,
+                'extend_count' => $lockedBooking->extend_count + 1,
             ]);
-        });
 
-        return $booking;
+            return $lockedBooking;
+        });
     }
 
     /**
