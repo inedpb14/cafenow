@@ -445,6 +445,30 @@ final class RefundFlowTest extends TestCase
 
         $this->assertSame('processed', $refund->fresh()->status);
         $this->assertSame('refunded', $payment->fresh()->status);
+        $this->assertDatabaseHas('notifications', [
+            'recipient_id' => $booking->customer_id,
+            'recipient_type' => 'customer',
+            'notification_type' => 'refund_processed',
+            'related_entity_id' => $refund->id,
+        ]);
+    }
+
+    public function test_rejecting_refund_notifies_customer(): void
+    {
+        [$customer, $booking, $payment] = $this->bookingWithPayment();
+        $refund = $this->makeRefund($booking, $payment);
+
+        $this->actingAs($this->admin())
+            ->postJson("/api/admin/refunds/{$refund->id}/reject", ['reason' => 'Data rekening tidak valid'])
+            ->assertOk();
+
+        $this->assertSame('rejected', $refund->fresh()->status);
+        $this->assertDatabaseHas('notifications', [
+            'recipient_id' => $customer->id,
+            'recipient_type' => 'customer',
+            'notification_type' => 'refund_rejected',
+            'related_entity_id' => $refund->id,
+        ]);
     }
 
     public function test_existing_gateway_refund_with_different_amount_is_rejected(): void

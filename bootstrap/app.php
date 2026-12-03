@@ -3,6 +3,7 @@
 use App\Exceptions\BookingTimeWindowException;
 use App\Exceptions\CafeNotActiveException;
 use App\Exceptions\CancellationTimeExpiredException;
+use App\Exceptions\ExtendLimitException;
 use App\Exceptions\InvalidCafeStatusTransitionException;
 use App\Exceptions\SlotNotAvailableException;
 use App\Http\Middleware\AdminMiddleware;
@@ -93,6 +94,14 @@ return Application::configure(basePath: dirname(__DIR__))
                 'success' => false,
                 'data' => null,
                 'error' => ['code' => 'CANCELLATION_TIME_EXPIRED', 'message' => $e->getMessage()],
+            ], 422);
+        });
+
+        $exceptions->renderable(function (ExtendLimitException $e) {
+            return response()->json([
+                'success' => false,
+                'data' => null,
+                'error' => ['code' => 'EXTEND_LIMIT', 'message' => $e->getMessage()],
             ], 422);
         });
     })->create();

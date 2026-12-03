@@ -314,7 +314,11 @@ class PaymentController extends Controller
         $orderId = $payload['order_id'] ?? null;
 
         if (! is_string($orderId) || $orderId === '') {
-            return $this->successResponse();
+            return response()->json([
+                'success' => false,
+                'data' => null,
+                'error' => ['code' => 'MISSING_ORDER_ID', 'message' => 'order_id wajib diisi'],
+            ], 400);
         }
 
         $statusCode = $this->stringValue($payload['status_code'] ?? '');

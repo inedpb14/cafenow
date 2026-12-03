@@ -124,6 +124,17 @@ final class PaymentWebhookTest extends TestCase
         $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'pending']);
     }
 
+    public function test_webhook_without_order_id_is_rejected(): void
+    {
+        $response = $this->postJson('/api/payments/webhook', [
+            'status_code' => '200',
+            'gross_amount' => '50000.00',
+            'transaction_status' => 'settlement',
+        ]);
+
+        $response->assertStatus(400)->assertJsonPath('error.code', 'MISSING_ORDER_ID');
+    }
+
     public function test_capture_challenge_keeps_payment_and_booking_pending(): void
     {
         [, $booking, $payment] = $this->pendingPayment();

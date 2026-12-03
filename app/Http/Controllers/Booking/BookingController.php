@@ -8,6 +8,7 @@ use App\Events\BookingCheckIn;
 use App\Events\BookingExtended;
 use App\Exceptions\BookingTimeWindowException;
 use App\Exceptions\CafeNotActiveException;
+use App\Exceptions\ExtendLimitException;
 use App\Exceptions\RefundConflictException;
 use App\Exceptions\SlotNotAvailableException;
 use App\Http\Controllers\Controller;
@@ -206,26 +207,18 @@ class BookingController extends Controller
             ], 422);
         }
 
-        if ($booking->extend_count >= 3) {
-            return response()->json([
-                'success' => false,
-                'data' => null,
-                'error' => ['code' => 'EXTEND_LIMIT', 'message' => 'Batas perpanjangan tercapai (maks 3x)'],
-            ], 422);
-        }
-
         $additionalMinutes = $request->integer('additional_minutes');
-        $totalDuration = $booking->duration_minutes + $additionalMinutes;
 
-        if ($totalDuration > $booking->duration_minutes * 2) {
+        try {
+            $booking = $this->bookingService->extend($booking, $additionalMinutes);
+        } catch (ExtendLimitException $exception) {
             return response()->json([
                 'success' => false,
                 'data' => null,
-                'error' => ['code' => 'EXTEND_LIMIT', 'message' => 'Total durasi tidak boleh melebihi 2x durasi awal'],
+                'error' => ['code' => 'EXTEND_LIMIT', 'message' => $exception->getMessage()],
             ], 422);
         }
 
-        $this->bookingService->extend($booking, $additionalMinutes);
         BookingExtended::dispatch($booking->id, $additionalMinutes);
 
         return response()->json([
