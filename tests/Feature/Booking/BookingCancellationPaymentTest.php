@@ -25,6 +25,8 @@ final class BookingCancellationPaymentTest extends TestCase
             'customer_id' => $customer->id,
             'status' => 'pending',
             'payment_status' => 'unpaid',
+            'booking_date' => now()->addWeek()->format('Y-m-d'),
+            'start_time' => '12:00',
         ]);
         $payment = Payment::create([
             'payable_type' => PayableType::Booking->value,
@@ -128,5 +130,60 @@ final class BookingCancellationPaymentTest extends TestCase
             'payment_id' => $payment->id,
         ]);
         $this->assertDatabaseHas('payments', ['id' => $payment->id, 'status' => 'success']);
+    }
+
+    public function test_customer_cannot_cancel_within_three_hours(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'confirmed',
+            'payment_status' => 'unpaid',
+            'booking_date' => today()->format('Y-m-d'),
+            'start_time' => now()->addHours(2)->format('H:i'),
+        ]);
+
+        $this->actingAs($customer)
+            ->putJson("/api/bookings/{$booking->id}/cancel", ['reason' => 'Mendadak'])
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'CANCELLATION_TIME_EXPIRED');
+
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'confirmed']);
+    }
+
+    public function test_cancelling_paid_booking_creates_system_refund_request(): void
+    {
+        config(['services.midtrans.server_key' => '']);
+
+        $customer = User::factory()->create(['role' => 'customer']);
+        $booking = Booking::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'total_price' => 50000,
+            'booking_date' => now()->addWeek()->format('Y-m-d'),
+            'start_time' => '12:00',
+            'end_time' => '13:00',
+        ]);
+        $payment = Payment::create([
+            'payable_type' => PayableType::Booking->value,
+            'payable_id' => $booking->id,
+            'amount' => 50000,
+            'status' => 'success',
+            'midtrans_order_id' => 'ORDER-PAID-CANCEL',
+        ]);
+        $booking->forceFill(['payment_id' => $payment->id])->save();
+
+        $this->actingAs($customer)
+            ->putJson("/api/bookings/{$booking->id}/cancel", ['reason' => 'Mendadak'])
+            ->assertOk();
+
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'cancelled']);
+        $this->assertDatabaseHas('refund_requests', [
+            'booking_id' => $booking->id,
+            'payment_id' => $payment->id,
+            'status' => 'pending',
+            'initiated_by' => 'system',
+        ]);
     }
 }

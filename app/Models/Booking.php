@@ -89,6 +89,12 @@ class Booking extends Model
         ];
     }
 
+    public function cancellationDeadline(): Carbon
+    {
+        return Carbon::parse($this->booking_date->format('Y-m-d').' '.$this->start_time->format('H:i'))
+            ->subHours(3);
+    }
+
     protected static function booted(): void
     {
         static::updated(function (Booking $booking): void {

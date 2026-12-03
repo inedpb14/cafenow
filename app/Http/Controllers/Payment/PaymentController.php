@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Payment;
 
+use App\Enums\NotificationType;
 use App\Exceptions\PaymentFailedException;
 use App\Exceptions\PaymentWindowExpiringException;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PaymentResource;
 use App\Models\Booking;
 use App\Models\MenuOrder;
+use App\Models\Notification;
 use App\Models\Payment;
+use App\Models\User;
 use App\Services\Booking\BookingService;
 use App\Services\Booking\BookingWizardService;
 use App\Services\Payment\PaymentGateway;
@@ -435,6 +438,7 @@ class PaymentController extends Controller
     ): JsonResponse {
         $metadata = $this->metadataFor($payload);
         $paidAt = $this->paymentTime($payload);
+        $grossAmount = $this->stringValue($payload['gross_amount'] ?? '0');
 
         if ($payment->status === 'refunded') {
             return $this->successResponse();
@@ -442,13 +446,12 @@ class PaymentController extends Controller
 
         if ($payment->status === 'success') {
             if ($transactionStatus === 'refund') {
-                $payment->update([...$metadata, 'status' => 'refunded']);
+                if (! $this->isFullRefund($payload, $grossAmount)) {
+                    return $this->successResponse();
+                }
 
-                $gatewayRefundId = $payload['refund_chargeback_id'] ?? $payload['transaction_id'] ?? null;
-                $this->refundService->markProcessedByWebhook(
-                    $payment,
-                    is_scalar($gatewayRefundId) && (string) $gatewayRefundId !== '' ? (string) $gatewayRefundId : null,
-                );
+                $this->refundService->markPaymentRefunded($payment, $metadata);
+                $this->refundService->markProcessedByWebhook($payment, $this->gatewayRefundId($payload));
 
                 return $this->successResponse();
             }
@@ -461,12 +464,26 @@ class PaymentController extends Controller
             return $this->successResponse();
         }
 
+        if ($transactionStatus === 'refund') {
+            if (! $this->isFullRefund($payload, $grossAmount)) {
+                return $this->successResponse();
+            }
+
+            $this->refundService->deferWebhookRefund($payment, $this->gatewayRefundId($payload));
+
+            return $this->successResponse();
+        }
+
         if ($this->isSuccessNotification($statusCode, $transactionStatus, $fraudStatus)) {
             $payment->update([
                 ...$metadata,
                 'status' => 'success',
                 'paid_at' => $payment->paid_at ?? now(),
             ]);
+
+            if ($this->refundService->applyDeferredRefund($payment)) {
+                return $this->successResponse();
+            }
 
             $this->applySuccess($payment, $paidAt);
 
@@ -475,6 +492,7 @@ class PaymentController extends Controller
 
         if (in_array($transactionStatus, ['deny', 'cancel', 'expire'], true)) {
             $payment->update([...$metadata, 'status' => 'failed']);
+            $this->cancelIfNoActivePayment($payment);
 
             return $this->successResponse();
         }
@@ -482,6 +500,31 @@ class PaymentController extends Controller
         $payment->update($metadata);
 
         return $this->successResponse();
+    }
+
+    private function cancelIfNoActivePayment(Payment $payment): void
+    {
+        $payable = $payment->payable;
+
+        if (! $payable instanceof Booking) {
+            return;
+        }
+
+        if (! in_array($payable->status, ['pending', 'confirmed'], true) || $payable->payment_status === 'paid') {
+            return;
+        }
+
+        $hasAnotherPayment = Payment::where('payable_type', 'booking')
+            ->where('payable_id', $payable->id)
+            ->where('id', '!=', $payment->id)
+            ->whereIn('status', ['pending', 'success'])
+            ->exists();
+
+        if ($hasAnotherPayment) {
+            return;
+        }
+
+        $this->bookingService->cancel($payable, 'system', 'Pembayaran gagal atau kedaluwarsa');
     }
 
     private function applySuccess(Payment $payment, CarbonImmutable $paidAt): void
@@ -604,6 +647,20 @@ class PaymentController extends Controller
             'payment_id' => $payment->id,
             'booking_id' => $booking->id,
         ]);
+
+        foreach (User::where('role', 'admin')->pluck('id') as $adminId) {
+            Notification::create([
+                'recipient_id' => (int) $adminId,
+                'recipient_type' => 'admin',
+                'subject' => 'Pembayaran Terlambat',
+                'message' => "Pembayaran untuk booking {$booking->booking_reference} masuk setelah batas waktu dan perlu direfund.",
+                'notification_type' => NotificationType::LateWebhookRefund->value,
+                'related_entity_type' => 'booking',
+                'related_entity_id' => $booking->id,
+                'sent_at' => now(),
+                'delivery_status' => 'sent',
+            ]);
+        }
     }
 
     private function logDuplicateSettlement(Payment $payment, Booking $booking): void
@@ -679,6 +736,44 @@ class PaymentController extends Controller
         }
 
         return (int) round((float) $payment->amount * 100) === (int) round((float) $grossAmount * 100);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function isFullRefund(array $payload, string $grossAmount): bool
+    {
+        $refundAmount = $payload['refund_amount'] ?? null;
+
+        if (! is_scalar($refundAmount) || (string) $refundAmount === '') {
+            return true;
+        }
+
+        if (! is_numeric($refundAmount) || ! is_numeric($grossAmount)) {
+            return false;
+        }
+
+        if ((int) round((float) $refundAmount * 100) === (int) round((float) $grossAmount * 100)) {
+            return true;
+        }
+
+        Log::critical('Midtrans partial refund rejected', [
+            'order_id' => $payload['order_id'] ?? null,
+            'gross_amount' => $grossAmount,
+            'refund_amount' => $refundAmount,
+        ]);
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function gatewayRefundId(array $payload): ?string
+    {
+        $gatewayRefundId = $payload['refund_chargeback_id'] ?? $payload['transaction_id'] ?? null;
+
+        return is_scalar($gatewayRefundId) && (string) $gatewayRefundId !== '' ? (string) $gatewayRefundId : null;
     }
 
     private function isSuccessNotification(string $statusCode, string $transactionStatus, string $fraudStatus): bool

@@ -240,6 +240,22 @@ class BookingController extends Controller
             abort(403);
         }
 
+        if ($booking->status === 'completed' || $booking->check_in_time !== null) {
+            return response()->json([
+                'success' => false,
+                'data' => null,
+                'error' => ['code' => 'BOOKING_NOT_REFUNDABLE', 'message' => 'Booking yang sudah selesai atau check-in tidak dapat direfund'],
+            ], 422);
+        }
+
+        if ($booking->cancellationDeadline()->isPast()) {
+            return response()->json([
+                'success' => false,
+                'data' => null,
+                'error' => ['code' => 'REFUND_WINDOW_CLOSED', 'message' => 'Refund hanya dapat diajukan minimal 3 jam sebelum waktu booking'],
+            ], 422);
+        }
+
         if ($booking->payment_status !== 'paid') {
             return response()->json([
                 'success' => false,

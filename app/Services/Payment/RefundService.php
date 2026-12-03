@@ -351,9 +351,12 @@ final class RefundService
         ]);
     }
 
-    private function markPaymentRefunded(Payment $payment): void
+    /**
+     * @param  array<string, mixed>  $metadata
+     */
+    public function markPaymentRefunded(Payment $payment, array $metadata = []): void
     {
-        $payment->update(['status' => 'refunded']);
+        $payment->update([...$metadata, 'status' => 'refunded']);
 
         $payable = $payment->payable;
 
@@ -366,6 +369,44 @@ final class RefundService
         if ($booking !== null && $booking->payment_id === $payment->id) {
             $booking->update(['payment_status' => 'refunded']);
         }
+    }
+
+    public function deferWebhookRefund(Payment $payment, ?string $gatewayRefundId = null): void
+    {
+        $payable = $payment->payable;
+
+        if (! $payable instanceof Booking) {
+            return;
+        }
+
+        $refund = $this->ensureSystemRequest($payment, $payable, 'Refund diterima sebelum settlement');
+
+        $refund->update([
+            'gateway_refund_id' => $gatewayRefundId ?? $refund->gateway_refund_id,
+            'refund_requested_at' => $refund->refund_requested_at ?? now(),
+        ]);
+    }
+
+    public function applyDeferredRefund(Payment $payment): bool
+    {
+        $refund = RefundRequest::where('payment_id', $payment->id)
+            ->where('status', RefundRequestStatus::Pending->value)
+            ->whereNotNull('refund_requested_at')
+            ->lockForUpdate()
+            ->first();
+
+        if ($refund === null) {
+            return false;
+        }
+
+        $refund->update([
+            'status' => RefundRequestStatus::Processed->value,
+            'processed_at' => now(),
+        ]);
+
+        $this->markPaymentRefunded($payment);
+
+        return true;
     }
 
     /**

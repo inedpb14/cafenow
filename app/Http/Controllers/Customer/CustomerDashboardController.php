@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Customer;
 
+use App\Exceptions\CancellationTimeExpiredException;
 use App\Http\Controllers\Controller;
 use App\Models\Booking;
 use App\Models\Cafe;
 use App\Models\Favorite;
 use App\Models\MenuOrder;
 use App\Models\Notification;
+use App\Services\Booking\BookingService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -116,7 +118,7 @@ class CustomerDashboardController extends Controller
     /**
      * Cancel a booking.
      */
-    public function cancelBooking(Request $request, Booking $booking): RedirectResponse
+    public function cancelBooking(Request $request, Booking $booking, BookingService $bookingService): RedirectResponse
     {
         $user = $request->user();
 
@@ -128,11 +130,11 @@ class CustomerDashboardController extends Controller
             return back()->with('error', 'Reservasi ini tidak dapat dibatalkan.');
         }
 
-        $booking->update([
-            'status' => 'cancelled',
-            'cancelled_by' => 'customer',
-            'cancellation_reason' => $request->input('reason', 'Dibatalkan oleh pelanggan'),
-        ]);
+        try {
+            $bookingService->cancel($booking, 'customer', $request->input('reason', 'Dibatalkan oleh pelanggan'));
+        } catch (CancellationTimeExpiredException) {
+            return back()->with('error', 'Pembatalan hanya bisa dilakukan minimal 3 jam sebelum waktu reservasi.');
+        }
 
         return redirect()->route('customer.bookings')->with('success', 'Reservasi berhasil dibatalkan.');
     }

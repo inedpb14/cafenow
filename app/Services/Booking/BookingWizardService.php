@@ -142,35 +142,39 @@ readonly class BookingWizardService
      */
     public function resumePayment(User $customer, Booking $booking): ?string
     {
-        if (! in_array($booking->status, ['pending', 'confirmed'], true)) {
-            return null;
-        }
+        return DB::transaction(function () use ($customer, $booking): ?string {
+            $booking = Booking::whereKey($booking->id)->lockForUpdate()->firstOrFail();
 
-        if ($booking->lock_expires_at !== null && $booking->lock_expires_at->isPast()) {
-            return null;
-        }
+            if (! in_array($booking->status, ['pending', 'confirmed'], true)) {
+                return null;
+            }
 
-        $payment = Payment::where('payable_type', PayableType::Booking->value)
-            ->where('payable_id', $booking->id)
-            ->where('status', 'pending')
-            ->latest()
-            ->first();
+            if ($booking->lock_expires_at !== null && $booking->lock_expires_at->isPast()) {
+                return null;
+            }
 
-        if ($payment !== null && $payment->snap_redirect_url !== null) {
-            return $payment->snap_redirect_url;
-        }
+            $payment = Payment::where('payable_type', PayableType::Booking->value)
+                ->where('payable_id', $booking->id)
+                ->where('status', 'pending')
+                ->latest()
+                ->first();
 
-        $remainingSeconds = $this->remainingLockSeconds($booking);
+            if ($payment !== null && $payment->snap_redirect_url !== null) {
+                return $payment->snap_redirect_url;
+            }
 
-        if ($remainingSeconds !== null && $remainingSeconds < 120) {
-            throw new PaymentWindowExpiringException;
-        }
+            $remainingSeconds = $this->remainingLockSeconds($booking);
 
-        if ($payment !== null) {
-            $payment->delete();
-        }
+            if ($remainingSeconds !== null && $remainingSeconds < 120) {
+                throw new PaymentWindowExpiringException;
+            }
 
-        return $this->initiatePayment($customer, $booking);
+            if ($payment !== null) {
+                $payment->delete();
+            }
+
+            return $this->initiatePayment($customer, $booking);
+        });
     }
 
     private function remainingLockSeconds(Booking $booking): ?int
